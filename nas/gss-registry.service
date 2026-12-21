@@ -1,0 +1,40 @@
+# gss-registry.service - GameSaveP2PSync NAS 注册表（systemd 部署模板）
+#
+# 适用：标准 Linux / 自建 NAS（有 systemd、能装 Python 3.7+）。
+# 步骤：
+#   1) 生成令牌并记下来（所有 Windows 设备的 config.json 要填同一个）：
+#        openssl rand -hex 16
+#   2) 放置脚本与状态目录：
+#        sudo mkdir -p /opt/gss-registry
+#        sudo cp registry.py /opt/gss-registry/
+#   3) 安装服务（把下方 REPLACE_ME 换成你的令牌；python3 路径不对就先 which python3 改 ExecStart）：
+#        sudo cp nas/gss-registry.service /etc/systemd/system/
+#        sudo systemctl daemon-reload
+#        sudo systemctl enable --now gss-registry
+#   4) NAS 防火墙放行 TCP 47850 入站（来源限家庭子网，如 192.168.x.0/24）。
+#   5) 验证：
+#        curl http://127.0.0.1:47850/ppong 见下
+#        curl http://127.0.0.1:47850/ping                       -> pong
+#        curl -H "X-Gss-Token: <令牌>" "http://127.0.0.1:47850/peers?exclude="
+#                                                              -> {"ok":true,"peers":[...]}
+#        故意带错令牌再请求一次                                  -> 403
+#
+# 状态：registry.json 是唯一状态文件（每次变更原子写入），服务重启后自动恢复已登记设备。
+
+[Unit]
+Description=GameSaveP2PSync central registry
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+ExecStart=/usr/bin/python3 /opt/gss-registry/registry.py --host 0.0.0.0 --port 47850 --token REPLACE_ME --state /opt/gss-registry/registry.json
+Restart=always
+RestartSec=3
+# 可选加固：建一个无权限系统用户跑服务
+#   sudo useradd -r -s /usr/sbin/nologin gss && sudo chown -R gss:gss /opt/gss-registry
+# 然后取消下面两行注释：
+#User=gss
+#Group=gss
+
+[Install]
+WantedBy=multi-user.target

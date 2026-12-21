@@ -68,9 +68,19 @@
 
 ## 部署
 
-1. **NAS**：把 `registry.py` 放到 NAS，起服务（需 Python 3）：
-   `python3 registry.py --host 0.0.0.0 --port 47850 --token '<令牌>' --state /path/registry.json`
-   并在 NAS 防火墙放行 47850（入站，限家庭子网）。注册表崩溃重启后会从 `registry.json` 恢复已登记设备。
+1. **NAS（注册表）**：只需 `registry.py` 一个文件（纯 Python 标准库，需 Python 3.7+，**无需 pip 装任何包**）。
+   `nas/` 目录提供两套现成部署：
+   - **systemd**（标准 Linux / 自建 NAS）：`nas/gss-registry.service`，文件头部有逐条步骤。核心命令：
+     `python3 registry.py --host 0.0.0.0 --port 47850 --token '<令牌>' --state /path/registry.json`
+   - **Docker**（装了 Container Manager 的成品 NAS）：`nas/docker-compose.yml`，把 `CHANGE_ME` 换成令牌后 `docker compose up -d`。
+
+   令牌生成：`openssl rand -hex 16`（或 `python3 -c "import secrets;print(secrets.token_hex(16))"`）；**所有 Windows 设备必须用同一个令牌**。
+   NAS 防火墙放行 **TCP 47850** 入站（来源限家庭子网）。
+   `registry.json` 是唯一状态文件（每次变更原子写入），服务重启后自动恢复已登记设备。
+   部署后验证：
+   - `curl http://127.0.0.1:47850/ping` → `pong`
+   - `curl -H "X-Gss-Token: <令牌>" "http://127.0.0.1:47850/peers?exclude="` → `{"ok":true,"peers":[...]}`
+   - 故意带错令牌再请求 → 应返回 403
 2. **每台 Windows 设备**：
    - 复制整个 `GameSaveP2PSync` 目录到本机（如 `D:\download\GameSaveP2PSync`）。
    - 复制 `config.example.json` → `config.json`，填 `registry.url`/`token` 和 `games[]`。

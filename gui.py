@@ -438,14 +438,14 @@ class App:
         except Exception:
             return DEFAULT_HTTP_PORT
 
-    def agent_alive(self):
-        # The agent binds to config agent.bindIp or the machine's first RFC1918
-        # address -- not necessarily loopback -- so probe every plausible address
-        # (M-2 fix: probing only 127.0.0.1 missed real deployments entirely).
+    def _probe_agent(self, bind_ip, port):
+        # Pure socket probing -- touches NO Tk variables, so it is safe to call
+        # from a worker thread. The agent binds to config agent.bindIp or the
+        # machine's first RFC1918 address (not necessarily loopback), so probe
+        # every plausible address (M-2 fix: 127.0.0.1-only missed real deploys).
         addrs = []
-        bip = ((self.cfg.get('agent') or {}).get('bindIp') or '').strip()
-        if bip:
-            addrs.append(bip)
+        if bind_ip:
+            addrs.append(bind_ip)
         addrs.append('127.0.0.1')
         try:
             import socket
@@ -456,7 +456,14 @@ class App:
                     break
         except Exception:
             pass
-        return any(port_open(a, self.agent_port(), timeout=1) for a in addrs)
+        return any(port_open(a, port, timeout=1) for a in addrs)
+
+    def agent_alive(self):
+        # Main-thread convenience wrapper: reads the Tk port var, then probes.
+        # From a worker thread, prefer _probe_agent() with a captured port --
+        # reading Tk variables off the main thread is not safe.
+        bip = ((self.cfg.get('agent') or {}).get('bindIp') or '').strip()
+        return self._probe_agent(bip, self.agent_port())
 
     def start_agent(self):
         if not os.path.isfile(self.agent_ps1):
@@ -497,15 +504,35 @@ class App:
             self.log('本 GUI 没有启动中的 Agent 进程（可能是外部实例在运行）')
 
     def tick_agent_status(self):
-        def upd():
-            if self.agent_alive():
-                who = '本 GUI 启动' if (self.agent_proc and self.agent_proc.poll() is None) else '外部/历史实例'
-                self.agent_status_var.set('Agent：● 运行中（:%d，%s）' % (self.agent_port(), who))
-            elif self.agent_proc and self.agent_proc.poll() is None:
-                self.agent_status_var.set('Agent：启动中…')
-            else:
-                self.agent_status_var.set('Agent：○ 未运行')
-        self.root.after(0, upd)
+        # The agent probe opens up to 3 blocking sockets (timeout=1 each); when
+        # the agent is down, a VPN/blank-hole IP stalls a full second. Running it
+        # on the main thread (the old after(0, upd)) made window dragging stutter
+        # every 3s. Capture the Tk vars here, probe on a worker thread, and only
+        # marshal the cheap label update back to the main thread.
+        if not getattr(self, '_agent_probe_busy', False):
+            port = self.agent_port()
+            bip = ((self.cfg.get('agent') or {}).get('bindIp') or '').strip()
+            proc = self.agent_proc
+            self._agent_probe_busy = True
+
+            def work():
+                try:
+                    alive = self._probe_agent(bip, port)
+                finally:
+                    self._agent_probe_busy = False
+                running = bool(proc and proc.poll() is None)
+
+                def upd():
+                    if alive:
+                        who = '本 GUI 启动' if running else '外部/历史实例'
+                        self.agent_status_var.set('Agent：● 运行中（:%d，%s）' % (port, who))
+                    elif running:
+                        self.agent_status_var.set('Agent：启动中…')
+                    else:
+                        self.agent_status_var.set('Agent：○ 未运行')
+                self.root.after(0, upd)
+
+            threading.Thread(target=work, daemon=True).start()
         self.root.after(3000, self.tick_agent_status)
 
     # ------------------------------------------------------------- games -----
@@ -713,6 +740,9 @@ class App:
         token = self.token_var.get() or self.cfg['registry']['token']
         if not url:
             return
+        # Capture Tk vars on the main thread; the worker below must not touch them.
+        port = self.agent_port()
+        bip = ((self.cfg.get('agent') or {}).get('bindIp') or '').strip()
 
         def work():
             code, body = http_get(url + '/peers?exclude=' + self.dev['deviceId'],
@@ -738,10 +768,10 @@ class App:
                         'online' if online else 'offline',
                     ))
             # 本机行
-            self_online = self.agent_alive()
+            self_online = self._probe_agent(bip, port)
             rows.insert(0, (
                 '%s（本机）' % self.dev['deviceName'],
-                '127.0.0.1:%d' % self.agent_port(),
+                '127.0.0.1:%d' % port,
                 '在线' if self_online else '离线',
                 '-', 'self' if self_online else 'offline'))
             self.root.after(0, lambda: self._render_peers(rows, code))

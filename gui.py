@@ -39,6 +39,15 @@ IS_FROZEN = getattr(sys, 'frozen', False)
 APP_NAME = 'GameSaveP2PSync'
 DEFAULT_HTTP_PORT = 47851
 CREATE_NO_WINDOW = 0x08000000
+
+# 深色（黑）主题调色板
+D_BG      = '#121212'   # 主背景
+D_BG2     = '#1e1e1e'   # 表格/文本区背景
+D_BG3     = '#2a2a2a'   # 输入框/按钮背景
+D_FG      = '#e8e8e8'   # 主文字
+D_FG_DIM  = '#9aa0a6'   # 次级文字
+D_BORDER  = '#3c3c3c'
+D_SEL     = '#2d4a6e'   # 选中背景
 # 内嵌引擎文件（相对 engine 根的路径；打包与解包保持同一结构，
 # 因为 sync.ps1 依赖 <root>\lib\Common.ps1、Agent.ps1 同目录点源 Common.ps1）
 ENGINE_BUNDLE = [
@@ -267,7 +276,7 @@ class App:
         ttk.Button(r0, text='测试连接', command=self.test_connection).pack(side='left', padx=4)
         ttk.Button(r0, text='保存配置', command=self.save_cfg).pack(side='left', padx=4)
         self.reg_status_var = tk.StringVar(value='注册中心：未测试')
-        ttk.Label(f1, textvariable=self.reg_status_var, foreground='#666').pack(
+        ttk.Label(f1, textvariable=self.reg_status_var, foreground=D_FG_DIM).pack(
             anchor='w', padx=8, pady=(0, 4))
 
         # ---- 本机 / Agent ----
@@ -276,7 +285,7 @@ class App:
         r1 = ttk.Frame(f2); r1.pack(fill='x', padx=6, pady=3)
         ttk.Label(r1, text='设备：%s（%s）' % (self.dev['deviceName'], self.dev['deviceId'][:8])).pack(side='left')
         self.agent_status_var = tk.StringVar(value='Agent：检测中…')
-        ttk.Label(r1, textvariable=self.agent_status_var, foreground='#666').pack(side='left', padx=14)
+        ttk.Label(r1, textvariable=self.agent_status_var, foreground=D_FG_DIM).pack(side='left', padx=14)
         ttk.Label(r1, text='端口：').pack(side='left', padx=(14, 0))
         self.port_var = tk.StringVar(value=str(self.cfg['agent'].get('httpPort') or DEFAULT_HTTP_PORT))
         ttk.Entry(r1, textvariable=self.port_var, width=7).pack(side='left', padx=4)
@@ -323,9 +332,9 @@ class App:
                            ('status', '状态', 90), ('seen', '最后心跳', 120)):
             self.peer_tree.heading(c, text=text)
             self.peer_tree.column(c, width=w, anchor='w')
-        self.peer_tree.tag_configure('online', foreground='#0a7d32')
-        self.peer_tree.tag_configure('offline', foreground='#b00020')
-        self.peer_tree.tag_configure('self', foreground='#1d4ed8')
+        self.peer_tree.tag_configure('online', foreground='#4ade80')
+        self.peer_tree.tag_configure('offline', foreground='#f87171')
+        self.peer_tree.tag_configure('self', foreground='#60a5fa')
         psb = ttk.Scrollbar(f4, orient='vertical', command=self.peer_tree.yview)
         self.peer_tree.configure(yscrollcommand=psb.set)
         self.peer_tree.pack(side='left', fill='both', expand=True, padx=(6, 0), pady=4)
@@ -336,13 +345,17 @@ class App:
         # ---- 结果 / 日志 ----
         f5 = ttk.LabelFrame(self.root, text=' 同步结果 / 日志 ')
         f5.pack(fill='x', **pad)
-        from tkinter.scrolledtext import ScrolledText
-        self.result_box = ScrolledText(f5, height=8, state='disabled', font=('Consolas', 9))
-        self.result_box.pack(fill='x', padx=6, pady=4)
+        self.result_box = tk.Text(f5, height=8, state='disabled', font=('Consolas', 9),
+                                  bg=D_BG2, fg=D_FG, insertbackground=D_FG,
+                                  relief='flat', padx=6, pady=4)
+        rsb = ttk.Scrollbar(f5, command=self.result_box.yview)
+        self.result_box.configure(yscrollcommand=rsb.set)
+        rsb.pack(side='right', fill='y', padx=(0, 6), pady=4)
+        self.result_box.pack(fill='both', expand=True, padx=(6, 0), pady=4)
 
         self.status_var = tk.StringVar(value='就绪')
         ttk.Label(self.root, textvariable=self.status_var, anchor='w',
-                  foreground='#444').pack(fill='x', padx=10, pady=(0, 6))
+                  foreground=D_FG_DIM).pack(fill='x', padx=10, pady=(0, 6))
 
     def _toggle_token(self):
         self.token_entry.configure(show='' if self.show_token.get() else '*')
@@ -525,6 +538,7 @@ class App:
         top.title(title)
         top.transient(self.root); top.grab_set()
         top.geometry('520x260')
+        top.configure(bg=D_BG)
         frm = ttk.Frame(top, padx=12, pady=10)
         frm.pack(fill='both', expand=True)
         vars_ = {}
@@ -759,12 +773,50 @@ class App:
             self.root.destroy()
 
 
+def apply_dark_theme(root):
+    """深色（黑）主题：clam 基底 + 全局样式配置。
+    ttk 组件由样式统一着色；root/Toplevel 自身背景需单独 configure；
+    messagebox/filedialog 为系统原生对话框，跟随系统主题，不改动。"""
+    style = ttk.Style(root)
+    try:
+        style.theme_use('clam')
+    except tk.TclError:
+        pass
+    root.configure(bg=D_BG)
+    style.configure('.', background=D_BG, foreground=D_FG,
+                    fieldbackground=D_BG3, bordercolor=D_BORDER,
+                    lightcolor=D_BG2, darkcolor=D_BG2)
+    style.configure('TFrame', background=D_BG)
+    style.configure('TLabelframe', background=D_BG, foreground=D_FG, bordercolor=D_BORDER)
+    style.configure('TLabelframe.Label', background=D_BG, foreground=D_FG)
+    style.configure('TLabel', background=D_BG, foreground=D_FG)
+    style.configure('TButton', background=D_BG3, foreground=D_FG, bordercolor=D_BORDER)
+    style.map('TButton',
+              background=[('active', '#3a3a3a'), ('pressed', '#454545'), ('disabled', '#1a1a1a')],
+              foreground=[('disabled', '#666666')])
+    style.configure('TEntry', fieldbackground=D_BG3, foreground=D_FG,
+                    insertcolor=D_FG, bordercolor=D_BORDER)
+    style.map('TEntry', bordercolor=[('focus', '#3b82f6')])
+    style.configure('TCheckbutton', background=D_BG, foreground=D_FG)
+    style.map('TCheckbutton', background=[('active', D_BG)])
+    style.configure('TSeparator', background=D_BORDER)
+    style.configure('Treeview', background=D_BG2, fieldbackground=D_BG2,
+                    foreground=D_FG, bordercolor=D_BORDER)
+    style.configure('Treeview.Heading', background=D_BG3, foreground=D_FG, bordercolor=D_BORDER)
+    style.map('Treeview',
+              background=[('selected', D_SEL)], foreground=[('selected', '#ffffff')])
+    style.map('Treeview.Heading', background=[('active', D_BG2)])
+    style.configure('TScrollbar', background=D_BG3, troughcolor=D_BG,
+                    bordercolor=D_BG, arrowcolor=D_FG)
+    style.configure('TCombobox', fieldbackground=D_BG3, background=D_BG3,
+                    foreground=D_FG, arrowcolor=D_FG, bordercolor=D_BORDER)
+    style.map('TCombobox', fieldbackground=[('readonly', D_BG3)])
+
+
 def main():
     root = tk.Tk()
     try:
-        style = ttk.Style(root)
-        if 'vista' in style.theme_names():
-            style.theme_use('vista')
+        apply_dark_theme(root)
     except Exception:
         pass
     App(root)

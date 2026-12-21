@@ -426,7 +426,24 @@ class App:
             return DEFAULT_HTTP_PORT
 
     def agent_alive(self):
-        return port_open('127.0.0.1', self.agent_port(), timeout=1)
+        # The agent binds to config agent.bindIp or the machine's first RFC1918
+        # address -- not necessarily loopback -- so probe every plausible address
+        # (M-2 fix: probing only 127.0.0.1 missed real deployments entirely).
+        addrs = []
+        bip = ((self.cfg.get('agent') or {}).get('bindIp') or '').strip()
+        if bip:
+            addrs.append(bip)
+        addrs.append('127.0.0.1')
+        try:
+            import socket
+            for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
+                ip = info[4][0]
+                if not ip.startswith('127.') and not ip.startswith('169.254.'):
+                    addrs.append(ip)
+                    break
+        except Exception:
+            pass
+        return any(port_open(a, self.agent_port(), timeout=1) for a in addrs)
 
     def start_agent(self):
         if not os.path.isfile(self.agent_ps1):

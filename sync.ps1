@@ -24,7 +24,8 @@ param(
     [string]$StateDir = '',
     [string]$ConfigPath = '',
     [switch]$DryRun,
-    [string]$PeerOverrideJson = ''
+    [string]$PeerOverrideJson = '',
+    [string]$PeerOverrideFile = ''
 )
 $ErrorActionPreference = 'Stop'
 
@@ -142,6 +143,9 @@ if ($localGames.Count -eq 0) {
 # 5. discover peers (registry model: only devices registered with the registry)
 # ==========================================================================================
 $peers = @()   # @{ deviceId; deviceName; host; httpPort }
+if ($PeerOverrideFile -and (Test-Path -LiteralPath $PeerOverrideFile)) {
+    $PeerOverrideJson = Get-Content -Raw -LiteralPath $PeerOverrideFile
+}
 if ($PeerOverrideJson) {
     $peers = @(($PeerOverrideJson | ConvertFrom-Json) | ForEach-Object {
         [PSCustomObject]@{ deviceId = [string]$_.deviceId; deviceName = [string]$_.deviceName; host = [string]$_.host; httpPort = [int]$_.httpPort }
@@ -188,6 +192,11 @@ foreach ($peer in $peers) {
             Add-GssError -Summary $summary -LogDir $StateDir -Msg ("peer {0}: unsupported protocol {1}" -f $peer.deviceName, $remote.protocol)
             continue
         }
+        # m-4 hardening: the manifest must come from the device the registry says owns it
+        if ([string]$remote.deviceId -and [string]$remote.deviceId -ne $peer.deviceId) {
+            Add-GssError -Summary $summary -LogDir $StateDir -Msg ("peer {0}: manifest deviceId mismatch ({1} != {2}); ignored" -f $peer.deviceName, $remote.deviceId, $peer.deviceId)
+            continue
+        }
         $peerManifests += [PSCustomObject]@{ peer = $peer; remote = $remote }
         Write-GssLog -StateDir $StateDir -Message ("peer {0} ({1}) manifest OK: games={2}" -f $peer.deviceName, $peer.host, @($remote.games).Count)
     } catch {
@@ -219,6 +228,11 @@ foreach ($lg in $localGames) {
             continue
         }
         foreach ($rf in $rg.files) {
+            # drop hostile/unsafe rels before they can take part in the merge
+            if (-not (Test-GssSafeRel -RelPath ([string]$rf.rel))) {
+                Write-GssLog -StateDir $StateDir -Message ("IGNORED unsafe rel from peer {0}: {1}" -f $pm.peer.deviceName, $rf.rel) -Level 'WARN'
+                continue
+            }
             $candidates += [PSCustomObject]@{
                 deviceId = $pm.peer.deviceId; deviceName = $pm.peer.deviceName
                 host = $pm.peer.host; httpPort = $pm.peer.httpPort; isLocal = $false
@@ -268,6 +282,12 @@ New-Item -ItemType Directory -Force -Path $tmpDir | Out-Null
 
 $stats = @{}
 foreach ($a in $actions) {
+    # C-1 hardening: never write outside the save root, no matter what a peer's
+    # manifest claims (path traversal / rooted paths / drive letters / ADS rejected).
+    if (-not (Test-GssSafeRel -RelPath $a.rel)) {
+        Add-GssError -Summary $summary -LogDir $StateDir -Msg ("rejected unsafe relative path from {0}: {1}" -f $a.winner.deviceName, $a.rel)
+        continue
+    }
     $statKey = '{0}|{1}' -f $a.gameKey, $a.winner.deviceName
     if (-not $stats.ContainsKey($statKey)) { $stats[$statKey] = @{ pulled = 0; backedUp = 0 } }
 
@@ -337,7 +357,7 @@ foreach ($k in $stats.Keys) {
 # 9. prune backups: keep the newest $keep timestamps per (game, rel) slot
 # ==========================================================================================
 $bakRoot = Join-Path $StateDir 'backups'
-if (Test-Path -LiteralPath $bakRoot) {
+if (-not $DryRun -and (Test-Path -LiteralPath $bakRoot)) {
     $slots = @{}
     Get-ChildItem -LiteralPath $bakRoot -Directory -ErrorAction SilentlyContinue | ForEach-Object {
         $tsDir = $_
@@ -377,7 +397,7 @@ Write-GssLog -StateDir $StateDir -Message ("round finished: peers={0} actions={1
 
 }
 finally {
-    $summaryPath = Join-Path $StateDir 'last-result.json'
+    $summaryPath = Join-Path $StateDir $(if ($DryRun) { 'dryrun-last-result.json' } else { 'last-result.json' })
     try {
         [System.IO.File]::WriteAllText($summaryPath, ($summary | ConvertTo-Json -Depth 5), (New-Object System.Text.UTF8Encoding($false)))
     } catch { }

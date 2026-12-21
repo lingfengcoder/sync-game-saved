@@ -135,6 +135,19 @@ function Resolve-GssSafeFile {
     return $full
 }
 
+# ---- lexical safety check for peer-supplied relative paths (write-side guard) --
+# Rejects rooted paths, UNC, any ':' (drive letters / NTFS ADS) and '..' segments,
+# so a hostile manifest can never write or back up outside the configured save root.
+function Test-GssSafeRel {
+    param([Parameter(Mandatory=$true)][AllowEmptyString()][string]$RelPath)
+    if (-not $RelPath) { return $false }
+    $r = $RelPath.Replace('/', '\')
+    if ([System.IO.Path]::IsPathRooted($r)) { return $false }
+    if ($r.Contains(':')) { return $false }
+    foreach ($seg in ($r -split '\\')) { if ($seg -eq '..') { return $false } }
+    return $true
+}
+
 # ---- minimal HTTP GET client (shared by sync.ps1 and Agent.ps1) -------------
 # Sends an optional X-Gss-Token header. Returns @{ code; body(byte[]) }.
 function Invoke-GssHttpGet {

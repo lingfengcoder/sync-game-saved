@@ -33,7 +33,7 @@ TOKEN = ''
 
 
 def now_iso():
-    return time.strftime('%Y-%dT%H:%M:%SZ', time.gmtime())
+    return time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())
 
 
 def save():

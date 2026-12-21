@@ -24,6 +24,14 @@ $ErrorActionPreference = 'Stop'
 
 $cfg = Get-GssConfig -ConfigPath $ConfigPath
 $dev = Get-GssDevice -StateDir $StateDir
+
+New-Item -ItemType Directory -Force -Path (Join-Path $StateDir 'logs') | Out-Null
+
+# required config sections: fail loudly in the log instead of dying silently
+if (-not $cfg.agent) {
+    Write-GssLog -StateDir $StateDir -Message 'FATAL: config.json missing required "agent" section; exiting' -Level 'WARN'
+    exit 1
+}
 if ($HttpPort -eq 0) { $HttpPort = [int]$cfg.agent.httpPort }
 $bindIp = Resolve-GssBindIp -Prefer $BindIp
 
@@ -31,8 +39,6 @@ $regUrl   = [string]$cfg.registry.url
 $regToken = [string]$cfg.registry.token
 # Token used to gate inbound /manifest and /file (defaults to the registry token).
 $agentToken = if ($cfg.agent.PSObject.Properties['token']) { [string]$cfg.agent.token } else { $regToken }
-
-New-Item -ItemType Directory -Force -Path (Join-Path $StateDir 'logs') | Out-Null
 
 # ---- registry registration --------------------------------------------------
 function Register-GssAgent {
@@ -136,7 +142,7 @@ function Serve-GssHttpRequest {
     if ($AgentToken) {
         $got = ''
         if ($hdrs.ContainsKey('x-gss-token')) { $got = $hdrs['x-gss-token'] }
-        if ($got -ne $AgentToken) {
+        if ($got -cne $AgentToken) {
             Send-GssHttpResponse $stream 403 'text/plain' ([System.Text.Encoding]::UTF8.GetBytes('forbidden: bad or missing token'))
             Write-GssLog -StateDir $StateDir -Message ("rejected {0}: bad/missing token" -f $path) -Level 'WARN'
             return

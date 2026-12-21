@@ -21,3 +21,6 @@ test/exe-game/
 
 # ---- local environment ----
 .agentenv/
+# attack-test runtime artifacts
+test/devAtk/
+test/fake-evil-peer.py

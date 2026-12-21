@@ -7,6 +7,13 @@ ROOT="/d/download/GameSaveP2PSync"
 cd "$ROOT"
 ENG="$(cygpath -u "$LOCALAPPDATA")/GameSaveP2PSync"
 
+# --- pre-clean: kill orphaned agents from previous runs (port 47951 must be free).
+# NOTE: the agent path is engine\lib\Agent.ps1, so the CIM regex must be
+# 'engine.*Agent' (a single '.' would only match one char and never match).
+powershell -NoProfile -Command "Get-CimInstance Win32_Process -Filter \"Name='powershell.exe'\" | Where-Object { \$_.CommandLine -match 'engine.*Agent\.ps1' } | ForEach-Object { Stop-Process -Id \$_.ProcessId -Force -ErrorAction SilentlyContinue }" 2>/dev/null
+powershell -NoProfile -Command "Get-NetTCPConnection -LocalPort 47951 -State Listen -ErrorAction SilentlyContinue | ForEach-Object { Stop-Process -Id \$_.OwningProcess -Force -ErrorAction SilentlyContinue }" 2>/dev/null
+sleep 1
+
 # --- test game dir + config (forward slashes in savePath: zero backslash escaping) ---
 mkdir -p test/exe-game
 echo "test save data" > test/exe-game/save.dat
@@ -36,7 +43,6 @@ curl -s -m 3 -H "X-Gss-Token: exetest" "http://127.0.0.1:47860/peers?exclude="; 
 # --- launch EXE directly as a shell child (no cmd start quoting games) ---
 "$ROOT/dist/GameSaveP2PSync.exe" > /tmp/exe-gui-test.out 2>&1 &
 EXPID=$!
-sleep 14
 
 PASS=0; FAIL=0
 chk() { if [ "$2" = "0" ]; then PASS=$((PASS+1)); echo "PASS: $1"; else FAIL=$((FAIL+1)); echo "FAIL: $1"; fi }
@@ -44,16 +50,34 @@ chk() { if [ "$2" = "0" ]; then PASS=$((PASS+1)); echo "PASS: $1"; else FAIL=$((
 tasklist | grep -qi GameSaveP2PSync; chk "EXE process running" $?
 [ -d "$ENG/engine/lib" ]; chk "engine extracted (lib present)" $?
 [ -f "$ENG/engine/sync.ps1" ]; chk "engine sync.ps1 present" $?
-PINGOUT=$(curl -s -m 3 http://127.0.0.1:47951/ping); [ -n "$PINGOUT" ]; chk "agent /ping responds: $PINGOUT" $?
-curl -s -m 5 -H "X-Gss-Token: exetest" "http://127.0.0.1:47860/peers?exclude=" | grep -q 47951; chk "agent registered in /peers" $?
+
+# poll agent /ping (up to 60s), then poll /peers (up to 90s: an agent whose
+# first registration raced a cold registry only re-registers at the next
+# 60s heartbeat, so a fixed sleep can miss the window)
+PINGOUT=""
+for i in $(seq 1 60); do
+  PINGOUT=$(curl -s -m 2 http://127.0.0.1:47951/ping 2>/dev/null)
+  [ -n "$PINGOUT" ] && break
+  sleep 1
+done
+[ -n "$PINGOUT" ]; chk "agent /ping responds: $PINGOUT" $?
+REGOK=1
+for i in $(seq 1 90); do
+  curl -s -m 3 -H "X-Gss-Token: exetest" "http://127.0.0.1:47860/peers?exclude=" 2>/dev/null | grep -q 47951 && { REGOK=0; break; }
+  sleep 1
+done
+[ "$REGOK" = "0" ]; chk "agent registered in /peers (polled)" $?
 
 echo; echo "=== peers (full):"
 curl -s -m 5 -H "X-Gss-Token: exetest" "http://127.0.0.1:47860/peers?exclude="; echo
 echo "=== EXE stdout/stderr (first 5 lines):"
 head -5 /tmp/exe-gui-test.out 2>/dev/null
 
-# --- cleanup: killing the EXE takes its agent child with it (job object) ---
+# --- cleanup: kill EXE AND the agent (the agent can outlive the EXE and
+# would squat port 47951 for the next run) ---
 powershell -NoProfile -Command "Stop-Process -Name GameSaveP2PSync -Force -ErrorAction SilentlyContinue" 2>/dev/null
+powershell -NoProfile -Command "Get-CimInstance Win32_Process -Filter \"Name='powershell.exe'\" | Where-Object { \$_.CommandLine -match 'engine.*Agent\.ps1' } | ForEach-Object { Stop-Process -Id \$_.ProcessId -Force -ErrorAction SilentlyContinue }" 2>/dev/null
+powershell -NoProfile -Command "Get-NetTCPConnection -LocalPort 47951 -State Listen -ErrorAction SilentlyContinue | ForEach-Object { Stop-Process -Id \$_.OwningProcess -Force -ErrorAction SilentlyContinue }" 2>/dev/null
 sleep 1
 kill $REGPID 2>/dev/null
 echo "=== RESULT: pass=$PASS fail=$FAIL"

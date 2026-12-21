@@ -1,0 +1,758 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+gui.py - GameSaveP2PSync 设备端控制面板（tkinter，单文件 GUI）。
+
+功能
+  * 注册中心：地址 + 共享令牌配置、测试连接（/ping + 带令牌 /peers 验证）
+  * 游戏管理：添加/编辑/移除多个存档目录；展示本地游戏版本（版本门：版本不一致互不同步）
+  * 本机 Agent：启动/停止（Agent.ps1 只读服务），随 GUI 自动启动
+  * 设备状态：读注册中心 /peers 名单，逐台探测 /ping 判断在线/离线，10 秒自动刷新
+  * 同步：调 sync.ps1 跑一轮（立即同步 / 预演 DryRun），展示逐文件结果与错误
+  * 配置持久化 %APPDATA%\\GameSaveP2PSync\\config.json；设备身份 state\\device.json
+
+打包（单 EXE，引擎脚本内嵌）：
+  pyinstaller --noconfirm --onefile --windowed --name GameSaveP2PSync gui.py ^
+    --add-data "sync.ps1;engine" ^
+    --add-data "lib\\Common.ps1;engine\\lib" ^
+    --add-data "lib\\Agent.ps1;engine\\lib" ^
+    --add-data "registry.py;engine" ^
+    --add-data "setup-firewall.ps1;engine"
+"""
+import hashlib
+import json
+import os
+import shutil
+import socket
+import subprocess
+import sys
+import threading
+import urllib.error
+import urllib.request
+import uuid
+from datetime import datetime, timezone
+
+import tkinter as tk
+from tkinter import filedialog, messagebox, ttk
+
+IS_FROZEN = getattr(sys, 'frozen', False)
+APP_NAME = 'GameSaveP2PSync'
+DEFAULT_HTTP_PORT = 47851
+CREATE_NO_WINDOW = 0x08000000
+# 内嵌引擎文件（相对 engine 根的路径；打包与解包保持同一结构，
+# 因为 sync.ps1 依赖 <root>\lib\Common.ps1、Agent.ps1 同目录点源 Common.ps1）
+ENGINE_BUNDLE = [
+    'sync.ps1',
+    os.path.join('lib', 'Common.ps1'),
+    os.path.join('lib', 'Agent.ps1'),
+    'registry.py',
+    'setup-firewall.ps1',
+]
+
+
+# ---------------------------------------------------------------- paths ------
+def appdata_dir():
+    base = os.environ.get('APPDATA') or os.path.join(os.path.expanduser('~'), '.config')
+    d = os.path.join(base, APP_NAME)
+    os.makedirs(d, exist_ok=True)
+    return d
+
+
+APP_DIR = appdata_dir()
+CONFIG_PATH = os.path.join(APP_DIR, 'config.json')
+STATE_DIR = os.path.join(APP_DIR, 'state')
+
+
+def sha256_file(path):
+    h = hashlib.sha256()
+    with open(path, 'rb') as f:
+        for chunk in iter(lambda: f.read(65536), b''):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def resolve_engine_root():
+    """返回 (root, agent_ps1, sync_ps1)。冻结运行时把内嵌引擎解包到
+    %LOCALAPPDATA%\\GameSaveP2PSync\\engine（内容变化才覆盖）。"""
+    if not IS_FROZEN:
+        root = os.path.dirname(os.path.abspath(__file__))
+    else:
+        root = os.path.join(os.environ.get('LOCALAPPDATA', APP_DIR), APP_NAME, 'engine')
+        os.makedirs(root, exist_ok=True)
+        src_root = getattr(sys, '_MEIPASS', '')
+        for rel in ENGINE_BUNDLE:
+            src = os.path.join(src_root, 'engine', rel)
+            dst = os.path.join(root, rel)
+            if not os.path.isfile(src):
+                continue
+            os.makedirs(os.path.dirname(dst), exist_ok=True)
+            if not os.path.isfile(dst) or sha256_file(src) != sha256_file(dst):
+                shutil.copy2(src, dst)
+    return (root,
+            os.path.join(root, 'lib', 'Agent.ps1'),
+            os.path.join(root, 'sync.ps1'))
+
+
+# --------------------------------------------------------------- config ------
+DEFAULT_CFG = {
+    'registry': {'url': '', 'token': ''},
+    'agent': {'httpPort': DEFAULT_HTTP_PORT, 'bindIp': ''},
+    'backup': {'keepPerFile': 10},
+    'games': [],
+    'ui': {'autoStartAgent': True},
+}
+
+
+def _merge_defaults(cfg):
+    out = json.loads(json.dumps(DEFAULT_CFG))
+    for k, v in (cfg or {}).items():
+        if isinstance(v, dict) and isinstance(out.get(k), dict):
+            out[k].update(v)
+        else:
+            out[k] = v
+    return out
+
+
+def load_config():
+    if os.path.isfile(CONFIG_PATH):
+        try:
+            with open(CONFIG_PATH, encoding='utf-8') as f:
+                return _merge_defaults(json.load(f))
+        except Exception:
+            pass
+    return _merge_defaults({})
+
+
+def save_config(cfg):
+    tmp = CONFIG_PATH + '.tmp'
+    with open(tmp, 'w', encoding='utf-8') as f:
+        json.dump(cfg, f, ensure_ascii=False, indent=2)
+    os.replace(tmp, CONFIG_PATH)
+
+
+# ------------------------------------------------------ device identity ------
+# 与 Common.ps1 的 Get-GssDevice 完全同构（deviceId/deviceName/createdAt），
+# Agent.ps1 / sync.ps1 会复用这里生成的 device.json。
+def get_device():
+    os.makedirs(STATE_DIR, exist_ok=True)
+    dev_file = os.path.join(STATE_DIR, 'device.json')
+    if os.path.isfile(dev_file):
+        try:
+            with open(dev_file, encoding='utf-8') as f:
+                d = json.load(f)
+            if d.get('deviceId'):
+                return d
+        except Exception:
+            pass
+    d = {
+        'deviceId': uuid.uuid4().hex[:16],
+        'deviceName': os.environ.get('COMPUTERNAME') or socket.gethostname(),
+        'createdAt': datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%S.%f')[:-3] + 'Z',
+    }
+    tmp = dev_file + '.tmp'
+    with open(tmp, 'w', encoding='utf-8') as f:
+        json.dump(d, f, ensure_ascii=False)
+    os.replace(tmp, dev_file)
+    return d
+
+
+# ----------------------------------------------------------------- http ------
+def http_get(url, token='', timeout=6):
+    """返回 (status_code_or_None, body_bytes)。网络错误 status=None。"""
+    req = urllib.request.Request(url)
+    if token:
+        req.add_header('X-Gss-Token', token)
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            return r.status, r.read()
+    except urllib.error.HTTPError as e:
+        try:
+            body = e.read()
+        except Exception:
+            body = b''
+        return e.code, body
+    except Exception as e:
+        return None, str(e).encode('utf-8', 'replace')
+
+
+def port_open(host, port, timeout=2):
+    try:
+        with socket.create_connection((host, port), timeout=timeout):
+            return True
+    except Exception:
+        return False
+
+
+def norm_registry_url(u):
+    u = (u or '').strip().rstrip('/')
+    if u and not u.startswith(('http://', 'https://')):
+        u = 'http://' + u
+    return u
+
+
+def count_files(root):
+    n = 0
+    for _dir, _dirs, files in os.walk(root):
+        n += len(files)
+    return n
+
+
+def parse_iso_utc(s):
+    try:
+        return datetime.fromisoformat(s.replace('Z', '+00:00'))
+    except Exception:
+        return None
+
+
+def ago_text(s):
+    dt = parse_iso_utc(s)
+    if not dt:
+        return '-'
+    sec = (datetime.now(timezone.utc) - dt).total_seconds()
+    if sec < 0:
+        return '刚刚'
+    if sec < 90:
+        return '%d 秒前' % int(sec)
+    if sec < 5400:
+        return '%d 分钟前' % int(sec // 60)
+    if sec < 86400:
+        return '%d 小时前' % int(sec // 3600)
+    return '%d 天前' % int(sec // 86400)
+
+
+# ------------------------------------------------------------------- app -----
+class App:
+    def __init__(self, root):
+        self.root = root
+        root.title('GameSaveP2PSync · 局域网存档同步')
+        root.geometry('1000x760')
+        root.minsize(860, 620)
+
+        self.cfg = load_config()
+        self.dev = get_device()
+        self.engine_root, self.agent_ps1, self.sync_ps1 = resolve_engine_root()
+        self.agent_proc = None
+        self.sync_running = False
+        self._build_ui()
+
+        self.refresh_games()
+        self.refresh_self_row()
+        self.tick_agent_status()
+        self.tick_peers()
+
+        # 随 GUI 自动启动 agent（注册中心已配置时）
+        if self.cfg['ui'].get('autoStartAgent') and norm_registry_url(self.cfg['registry']['url']):
+            self.root.after(600, self.start_agent)
+
+        root.protocol('WM_DELETE_WINDOW', self.on_close)
+
+    # ------------------------------------------------------------ UI -------
+    def _build_ui(self):
+        pad = {'padx': 8, 'pady': 4}
+
+        # ---- 注册中心 ----
+        f1 = ttk.LabelFrame(self.root, text=' 注册中心（NAS） ')
+        f1.pack(fill='x', **pad)
+        r0 = ttk.Frame(f1); r0.pack(fill='x', padx=6, pady=3)
+        ttk.Label(r0, text='地址：').pack(side='left')
+        self.url_var = tk.StringVar(value=norm_registry_url(self.cfg['registry']['url']))
+        ttk.Entry(r0, textvariable=self.url_var, width=42).pack(side='left', padx=(0, 10))
+        ttk.Label(r0, text='秘钥：').pack(side='left')
+        self.token_var = tk.StringVar(value=self.cfg['registry']['token'])
+        self.token_entry = ttk.Entry(r0, textvariable=self.token_var, width=24, show='*')
+        self.token_entry.pack(side='left', padx=(0, 6))
+        self.show_token = tk.BooleanVar(value=False)
+        ttk.Checkbutton(r0, text='显示', variable=self.show_token,
+                        command=self._toggle_token).pack(side='left', padx=(0, 10))
+        ttk.Button(r0, text='测试连接', command=self.test_connection).pack(side='left', padx=4)
+        ttk.Button(r0, text='保存配置', command=self.save_cfg).pack(side='left', padx=4)
+        self.reg_status_var = tk.StringVar(value='注册中心：未测试')
+        ttk.Label(f1, textvariable=self.reg_status_var, foreground='#666').pack(
+            anchor='w', padx=8, pady=(0, 4))
+
+        # ---- 本机 / Agent ----
+        f2 = ttk.LabelFrame(self.root, text=' 本机 ')
+        f2.pack(fill='x', **pad)
+        r1 = ttk.Frame(f2); r1.pack(fill='x', padx=6, pady=3)
+        ttk.Label(r1, text='设备：%s（%s）' % (self.dev['deviceName'], self.dev['deviceId'][:8])).pack(side='left')
+        self.agent_status_var = tk.StringVar(value='Agent：检测中…')
+        ttk.Label(r1, textvariable=self.agent_status_var, foreground='#666').pack(side='left', padx=14)
+        ttk.Label(r1, text='端口：').pack(side='left', padx=(14, 0))
+        self.port_var = tk.StringVar(value=str(self.cfg['agent'].get('httpPort') or DEFAULT_HTTP_PORT))
+        ttk.Entry(r1, textvariable=self.port_var, width=7).pack(side='left', padx=4)
+        ttk.Label(r1, text='绑定IP(可空=自动)：').pack(side='left', padx=(10, 0))
+        self.bind_var = tk.StringVar(value=self.cfg['agent'].get('bindIp') or '')
+        ttk.Entry(r1, textvariable=self.bind_var, width=14).pack(side='left', padx=4)
+        ttk.Button(r1, text='启动 Agent', command=self.start_agent).pack(side='left', padx=4)
+        ttk.Button(r1, text='停止 Agent', command=self.stop_agent).pack(side='left', padx=4)
+        self.autostart_var = tk.BooleanVar(value=bool(self.cfg['ui'].get('autoStartAgent', True)))
+        ttk.Checkbutton(r1, text='随 GUI 启动', variable=self.autostart_var).pack(side='left', padx=8)
+
+        # ---- 同步游戏 ----
+        f3 = ttk.LabelFrame(self.root, text=' 同步的游戏（本地版本见"版本"列；版本门：两端版本一致才互相同步） ')
+        f3.pack(fill='both', expand=False, **pad)
+        cols = ('key', 'version', 'path', 'files', 'enabled')
+        self.game_tree = ttk.Treeview(f3, columns=cols, show='headings', height=5)
+        for c, text, w in (('key', '游戏标识', 130), ('version', '版本', 80),
+                           ('path', '存档目录', 420), ('files', '文件数', 70),
+                           ('enabled', '启用', 50)):
+            self.game_tree.heading(c, text=text)
+            self.game_tree.column(c, width=w, anchor='w')
+        sb = ttk.Scrollbar(f3, orient='vertical', command=self.game_tree.yview)
+        self.game_tree.configure(yscrollcommand=sb.set)
+        self.game_tree.pack(side='left', fill='both', expand=True, padx=(6, 0), pady=4)
+        sb.pack(side='left', fill='y', pady=4)
+        r2 = ttk.Frame(f3); r2.pack(side='left', fill='y', padx=6, pady=4)
+        ttk.Button(r2, text='添加游戏', command=self.add_game).pack(fill='x', pady=2)
+        ttk.Button(r2, text='编辑', command=self.edit_game).pack(fill='x', pady=2)
+        ttk.Button(r2, text='移除', command=self.remove_game).pack(fill='x', pady=2)
+        ttk.Button(r2, text='启用/停用', command=self.toggle_game).pack(fill='x', pady=2)
+        ttk.Separator(r2).pack(fill='x', pady=6)
+        self.sync_btn = ttk.Button(r2, text='立即同步', command=lambda: self.run_sync(False))
+        self.sync_btn.pack(fill='x', pady=2)
+        self.dry_btn = ttk.Button(r2, text='预演(DryRun)', command=lambda: self.run_sync(True))
+        self.dry_btn.pack(fill='x', pady=2)
+        ttk.Button(r2, text='查看日志', command=self.show_log).pack(fill='x', pady=2)
+
+        # ---- 设备状态 ----
+        f4 = ttk.LabelFrame(self.root, text=' 设备状态（来自注册中心；在线=直接探测对方 /ping 成功） ')
+        f4.pack(fill='both', expand=True, **pad)
+        pcols = ('name', 'addr', 'status', 'seen')
+        self.peer_tree = ttk.Treeview(f4, columns=pcols, show='headings', height=6)
+        for c, text, w in (('name', '设备', 180), ('addr', '地址', 200),
+                           ('status', '状态', 90), ('seen', '最后心跳', 120)):
+            self.peer_tree.heading(c, text=text)
+            self.peer_tree.column(c, width=w, anchor='w')
+        self.peer_tree.tag_configure('online', foreground='#0a7d32')
+        self.peer_tree.tag_configure('offline', foreground='#b00020')
+        self.peer_tree.tag_configure('self', foreground='#1d4ed8')
+        psb = ttk.Scrollbar(f4, orient='vertical', command=self.peer_tree.yview)
+        self.peer_tree.configure(yscrollcommand=psb.set)
+        self.peer_tree.pack(side='left', fill='both', expand=True, padx=(6, 0), pady=4)
+        psb.pack(side='left', fill='y', pady=4)
+        r3 = ttk.Frame(f4); r3.pack(side='left', fill='y', padx=6, pady=4)
+        ttk.Button(r3, text='刷新', command=self.tick_peers_now).pack(fill='x', pady=2)
+
+        # ---- 结果 / 日志 ----
+        f5 = ttk.LabelFrame(self.root, text=' 同步结果 / 日志 ')
+        f5.pack(fill='x', **pad)
+        from tkinter.scrolledtext import ScrolledText
+        self.result_box = ScrolledText(f5, height=8, state='disabled', font=('Consolas', 9))
+        self.result_box.pack(fill='x', padx=6, pady=4)
+
+        self.status_var = tk.StringVar(value='就绪')
+        ttk.Label(self.root, textvariable=self.status_var, anchor='w',
+                  foreground='#444').pack(fill='x', padx=10, pady=(0, 6))
+
+    def _toggle_token(self):
+        self.token_entry.configure(show='' if self.show_token.get() else '*')
+
+    def log(self, text):
+        self.status_var.set(text)
+
+    def result(self, text):
+        self.result_box.configure(state='normal')
+        self.result_box.delete('1.0', 'end')
+        self.result_box.insert('1.0', text)
+        self.result_box.configure(state='disabled')
+
+    # ----------------------------------------------------------- config -----
+    def save_cfg(self):
+        url = norm_registry_url(self.url_var.get())
+        try:
+            port = int(self.port_var.get())
+            assert 1 <= port <= 65535
+        except Exception:
+            messagebox.showerror('端口无效', 'Agent 端口必须是 1-65535 的整数')
+            return
+        old = self.cfg
+        self.cfg = {
+            'registry': {'url': url, 'token': self.token_var.get()},
+            'agent': {'httpPort': port, 'bindIp': self.bind_var.get().strip()},
+            'backup': old.get('backup', {'keepPerFile': 10}),
+            'games': old.get('games', []),
+            'ui': {'autoStartAgent': bool(self.autostart_var.get())},
+        }
+        save_config(self.cfg)
+        self.log('配置已保存：%s' % CONFIG_PATH)
+        # registry url/token/port/bind 是 Agent 启动时读取的 → 变了就重启 Agent
+        need_restart = (
+            old['registry']['url'] != self.cfg['registry']['url']
+            or old['registry']['token'] != self.cfg['registry']['token']
+            or old['agent'].get('httpPort') != self.cfg['agent']['httpPort']
+            or (old['agent'].get('bindIp') or '') != (self.cfg['agent']['bindIp'] or '')
+        )
+        if need_restart and self.agent_alive():
+            self.log('注册中心/端口配置已变更，重启 Agent…')
+            self.stop_agent(quiet=True)
+            self.root.after(400, self.start_agent)
+
+    def test_connection(self):
+        url = norm_registry_url(self.url_var.get())
+        token = self.token_var.get()
+        if not url:
+            messagebox.showwarning('未配置', '请先填写注册中心地址')
+            return
+        self.log('测试连接 %s …' % url)
+
+        def work():
+            base = url
+            code, body = http_get(base + '/ping', timeout=5)
+            if code != 200:
+                self.root.after(0, lambda: self.reg_status_var.set(
+                    '注册中心：不可达（%s）' % ('HTTP %s' % code if code else '网络错误')))
+                return
+            code2, body2 = http_get(base + '/peers?exclude=' + self.dev['deviceId'],
+                                    token=token, timeout=5)
+            if code2 == 200:
+                try:
+                    peers = json.loads(body2.decode('utf-8')).get('peers', [])
+                    msg = '注册中心：可达 · 令牌有效 · 已注册其他设备 %d 台' % len(peers)
+                except Exception:
+                    msg = '注册中心：可达 · 令牌有效（peers 解析失败）'
+            elif code2 == 403:
+                msg = '注册中心：可达 · 令牌无效（403）'
+            else:
+                msg = '注册中心：可达 · /peers 返回 HTTP %s' % code2
+            self.root.after(0, lambda: self.reg_status_var.set(msg))
+
+        threading.Thread(target=work, daemon=True).start()
+
+    # ------------------------------------------------------------ agent -----
+    def agent_port(self):
+        try:
+            return int(self.port_var.get())
+        except Exception:
+            return DEFAULT_HTTP_PORT
+
+    def agent_alive(self):
+        return port_open('127.0.0.1', self.agent_port(), timeout=1)
+
+    def start_agent(self):
+        if not os.path.isfile(self.agent_ps1):
+            messagebox.showerror('缺少引擎', '找不到 Agent 脚本：%s' % self.agent_ps1)
+            return
+        if self.agent_alive():
+            self.log('Agent 已在端口 %d 上运行' % self.agent_port())
+            return
+        if not norm_registry_url(self.cfg['registry']['url']) and \
+                norm_registry_url(self.url_var.get()):
+            # 用界面上尚未保存的地址先保存
+            self.save_cfg()
+        cmd = ['powershell.exe', '-NoProfile', '-ExecutionPolicy', 'Bypass',
+               '-File', self.agent_ps1,
+               '-StateDir', STATE_DIR,
+               '-ConfigPath', CONFIG_PATH,
+               '-HttpPort', str(self.agent_port()),
+               '-BindIp', (self.cfg['agent'].get('bindIp') or '').strip()]
+        try:
+            self.agent_proc = subprocess.Popen(
+                cmd, creationflags=CREATE_NO_WINDOW,
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            self.log('Agent 启动中（端口 %d）…' % self.agent_port())
+        except Exception as e:
+            messagebox.showerror('启动失败', str(e))
+
+    def stop_agent(self, quiet=False):
+        p = self.agent_proc
+        self.agent_proc = None
+        if p and p.poll() is None:
+            try:
+                p.terminate()
+                if not quiet:
+                    self.log('Agent 已停止')
+            except Exception:
+                pass
+        elif not quiet:
+            self.log('本 GUI 没有启动中的 Agent 进程（可能是外部实例在运行）')
+
+    def tick_agent_status(self):
+        def upd():
+            if self.agent_alive():
+                who = '本 GUI 启动' if (self.agent_proc and self.agent_proc.poll() is None) else '外部/历史实例'
+                self.agent_status_var.set('Agent：● 运行中（:%d，%s）' % (self.agent_port(), who))
+            elif self.agent_proc and self.agent_proc.poll() is None:
+                self.agent_status_var.set('Agent：启动中…')
+            else:
+                self.agent_status_var.set('Agent：○ 未运行')
+        self.root.after(0, upd)
+        self.root.after(3000, self.tick_agent_status)
+
+    # ------------------------------------------------------------- games -----
+    def refresh_games(self):
+        self.game_tree.delete(*self.game_tree.get_children())
+        for g in self.cfg.get('games', []):
+            self.game_tree.insert('', 'end', iid=g['key'], values=(
+                g.get('key', ''), g.get('version', ''), g.get('savePath', ''),
+                '', '是' if g.get('enabled', True) else '否'))
+        self.count_game_files()
+
+    def count_game_files(self):
+        def work():
+            for g in self.cfg.get('games', []):
+                p = g.get('savePath', '')
+                n = count_files(p) if os.path.isdir(p) else -1
+                self.root.after(0, lambda k=g['key'], n=n: self._set_file_count(k, n))
+        threading.Thread(target=work, daemon=True).start()
+
+    def _set_file_count(self, key, n):
+        try:
+            vals = list(self.game_tree.item(key, 'values'))
+            vals[3] = str(n) if n >= 0 else '目录不存在'
+            self.game_tree.item(key, values=vals)
+        except Exception:
+            pass
+
+    def _game_dialog(self, title, game=None):
+        top = tk.Toplevel(self.root)
+        top.title(title)
+        top.transient(self.root); top.grab_set()
+        top.geometry('520x260')
+        frm = ttk.Frame(top, padx=12, pady=10)
+        frm.pack(fill='both', expand=True)
+        vars_ = {}
+        rows = [('游戏标识 key（对端按此匹配，建议英文）：', 'key'),
+                ('版本（版本门：与对端一致才同步，如 v38）：', 'version'),
+                ('进程名（可选，运行时跳过同步，如 ShadowBlade）：', 'processName')]
+        for i, (label, name) in enumerate(rows):
+            ttk.Label(frm, text=label).grid(row=i, column=0, sticky='w', pady=3)
+            v = tk.StringVar(value=(game or {}).get(name, ''))
+            vars_[name] = v
+            ttk.Entry(frm, textvariable=v, width=44).grid(row=i, column=1, sticky='we', pady=3)
+        ttk.Label(frm, text='存档目录：').grid(row=3, column=0, sticky='w', pady=3)
+        vpath = tk.StringVar(value=(game or {}).get('savePath', ''))
+        ttk.Entry(frm, textvariable=vpath, width=36).grid(row=3, column=1, sticky='we', pady=3)
+        ttk.Button(frm, text='浏览…', command=lambda: vpath.set(
+            filedialog.askdirectory(initialdir=vpath.get() or None) or vpath.get())
+        ).grid(row=3, column=2, padx=4)
+        venabled = tk.BooleanVar(value=(game or {}).get('enabled', True))
+        ttk.Checkbutton(frm, text='启用该游戏', variable=venabled).grid(row=4, column=1, sticky='w', pady=6)
+
+        def ok():
+            key = vars_['key'].get().strip()
+            path = vpath.get().strip()
+            if not key or not path:
+                messagebox.showwarning('信息不完整', 'key 与存档目录必填', parent=top)
+                return
+            if not os.path.isdir(path):
+                messagebox.showwarning('目录不存在', '存档目录不存在：%s' % path, parent=top)
+                return
+            self.root.after(0, top.destroy)
+            self.root.after(10, lambda: self._apply_game(key, {
+                'key': key,
+                'version': vars_['version'].get().strip(),
+                'processName': vars_['processName'].get().strip(),
+                'savePath': path,
+                'enabled': bool(venabled.get()),
+            }))
+
+        ttk.Button(frm, text='确定', command=ok).grid(row=5, column=1, sticky='e', pady=8)
+        frm.columnconfigure(1, weight=1)
+
+    def _apply_game(self, key, game):
+        games = [g for g in self.cfg.get('games', []) if g['key'] != key]
+        games.append(game)
+        self.cfg['games'] = games
+        save_config(self.cfg)
+        self.refresh_games()
+        self.log('游戏 %s 已保存（Agent 每次请求会重读配置，无需重启）' % key)
+
+    def add_game(self):
+        self._game_dialog('添加游戏')
+
+    def edit_game(self):
+        sel = self.game_tree.selection()
+        if not sel:
+            messagebox.showinfo('提示', '先在列表中选择一个游戏')
+            return
+        g = next((x for x in self.cfg['games'] if x['key'] == sel[0]), None)
+        if g:
+            self._game_dialog('编辑游戏', g)
+
+    def remove_game(self):
+        sel = self.game_tree.selection()
+        if not sel:
+            return
+        if messagebox.askyesno('移除', '从同步列表移除 %s？（不会删除存档文件本身）' % sel[0]):
+            self.cfg['games'] = [g for g in self.cfg['games'] if g['key'] != sel[0]]
+            save_config(self.cfg)
+            self.refresh_games()
+
+    def toggle_game(self):
+        sel = self.game_tree.selection()
+        if not sel:
+            return
+        for g in self.cfg['games']:
+            if g['key'] == sel[0]:
+                g['enabled'] = not g.get('enabled', True)
+        save_config(self.cfg)
+        self.refresh_games()
+
+    # -------------------------------------------------------------- sync -----
+    def run_sync(self, dry):
+        if self.sync_running:
+            return
+        url = norm_registry_url(self.cfg['registry']['url'])
+        if not url and not norm_registry_url(self.url_var.get()):
+            messagebox.showwarning('未配置', '尚未配置注册中心地址')
+            return
+        if not self.cfg.get('games'):
+            messagebox.showwarning('无游戏', '尚未添加任何游戏目录')
+            return
+        self.sync_running = True
+        self.sync_btn.configure(state='disabled')
+        self.dry_btn.configure(state='disabled')
+        self.log('同步中（%s）…' % ('预演 DryRun' if dry else '立即同步'))
+
+        def work():
+            cmd = ['powershell.exe', '-NoProfile', '-ExecutionPolicy', 'Bypass',
+                   '-File', self.sync_ps1,
+                   '-Mode', 'manual',
+                   '-StateDir', STATE_DIR,
+                   '-ConfigPath', CONFIG_PATH]
+            if dry:
+                cmd.append('-DryRun')
+            try:
+                r = subprocess.run(cmd, capture_output=True, timeout=900,
+                                   creationflags=CREATE_NO_WINDOW)
+                tail = (r.stdout or b'').decode('utf-8', 'replace')[-400:]
+                self.root.after(0, lambda: self._sync_done(dry, r.returncode, tail))
+            except Exception as e:
+                self.root.after(0, lambda: self._sync_done(dry, -1, str(e)))
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _sync_done(self, dry, code, tail):
+        self.sync_running = False
+        self.sync_btn.configure(state='normal')
+        self.dry_btn.configure(state='normal')
+        text = []
+        res_path = os.path.join(STATE_DIR, 'last-result.json')
+        if os.path.isfile(res_path):
+            try:
+                with open(res_path, encoding='utf-8') as f:
+                    s = json.load(f)
+                text.append('时间 %s · 模式 %s · 预演 %s · 设备 %s · 对端 %d 台' % (
+                    s.get('ts', '?')[:19].replace('T', ' '), s.get('mode', '?'),
+                    '是' if s.get('dryRun') else '否', s.get('device', '?'),
+                    len(s.get('peersSeen') or [])))
+                for g in s.get('games') or []:
+                    text.append('  [%s ← %s] 拉取 %s 个文件，备份 %s 个' % (
+                        g.get('key', '?'), g.get('peer', '?'),
+                        g.get('pulled', 0), g.get('backedUp', 0)))
+                errs = s.get('errors') or []
+                if errs:
+                    text.append('  错误 %d 条：' % len(errs))
+                    for e in errs[:10]:
+                        text.append('   - %s' % e)
+                else:
+                    text.append('  无错误')
+            except Exception as e:
+                text.append('last-result.json 解析失败：%s' % e)
+        else:
+            text.append('（未找到 last-result.json）')
+        if code != 0:
+            text.append('sync.ps1 退出码 %s，输出尾部：\n%s' % (code, tail))
+        self.result('\n'.join(text))
+        self.log('同步完成（%s），详情见下方' % ('预演' if dry else '正式'))
+
+    def show_log(self):
+        import glob
+        logs = sorted(glob.glob(os.path.join(STATE_DIR, 'logs', 'sync-*.log')))
+        if not logs:
+            self.result('（暂无日志：%s）' % os.path.join(STATE_DIR, 'logs'))
+            return
+        try:
+            with open(logs[-1], encoding='utf-8', errors='replace') as f:
+                lines = f.readlines()[-60:]
+            self.result(''.join(lines).strip() or '（日志为空）')
+        except Exception as e:
+            self.result('读取日志失败：%s' % e)
+
+    # ------------------------------------------------------------- peers -----
+    def refresh_self_row(self):
+        pass  # self row rendered inside tick_peers
+
+    def tick_peers(self):
+        self.tick_peers_now()
+        self.root.after(10000, self.tick_peers)
+
+    def tick_peers_now(self):
+        url = norm_registry_url(self.cfg['registry']['url']) or norm_registry_url(self.url_var.get())
+        token = self.token_var.get() or self.cfg['registry']['token']
+        if not url:
+            return
+
+        def work():
+            code, body = http_get(url + '/peers?exclude=' + self.dev['deviceId'],
+                                  token=token, timeout=5)
+            rows = []
+            if code == 200:
+                try:
+                    peers = json.loads(body.decode('utf-8')).get('peers', [])
+                except Exception:
+                    peers = []
+                for p in peers:
+                    host = p.get('host', '')
+                    port = p.get('httpPort', 0)
+                    online = False
+                    if host and port:
+                        c, _b = http_get('http://%s:%s/ping' % (host, port), timeout=2)
+                        online = (c == 200)
+                    rows.append((
+                        p.get('deviceName') or p.get('deviceId', '?'),
+                        '%s:%s' % (host, port) if host else '-',
+                        '在线' if online else '离线',
+                        ago_text(p.get('lastSeenUtc', '')),
+                        'online' if online else 'offline',
+                    ))
+            # 本机行
+            self_online = self.agent_alive()
+            rows.insert(0, (
+                '%s（本机）' % self.dev['deviceName'],
+                '127.0.0.1:%d' % self.agent_port(),
+                '在线' if self_online else '离线',
+                '-', 'self' if self_online else 'offline'))
+            self.root.after(0, lambda: self._render_peers(rows, code))
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _render_peers(self, rows, code):
+        self.peer_tree.delete(*self.peer_tree.get_children())
+        for r in rows:
+            self.peer_tree.insert('', 'end', values=r[:4], tags=(r[4],))
+        if code == 200:
+            n_on = sum(1 for r in rows if r[2] == '在线')
+            self.reg_status_var.set('注册中心：可达 · 设备 %d 台（在线 %d）' % (len(rows), n_on))
+        elif code == 403:
+            self.reg_status_var.set('注册中心：可达 · 令牌无效（403）')
+        elif code is not None:
+            self.reg_status_var.set('注册中心：/peers 返回 HTTP %s' % code)
+
+    # ------------------------------------------------------------- close -----
+    def on_close(self):
+        if self.agent_proc and self.agent_proc.poll() is None:
+            if messagebox.askyesno(
+                    '退出', 'Agent 正在后台运行。\n选“是”：Agent 继续后台常驻（同步仍可进行）；\n选“否”：停止 Agent 后退出。'):
+                self.root.destroy()
+            else:
+                self.stop_agent(quiet=True)
+                self.root.after(300, self.root.destroy)
+        else:
+            self.root.destroy()
+
+
+def main():
+    root = tk.Tk()
+    try:
+        style = ttk.Style(root)
+        if 'vista' in style.theme_names():
+            style.theme_use('vista')
+    except Exception:
+        pass
+    App(root)
+    root.mainloop()
+
+
+if __name__ == '__main__':
+    main()

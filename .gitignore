@@ -1,0 +1,23 @@
+# ---- build artifacts ----
+build/
+dist/
+*.spec
+__pycache__/
+*.pyc
+*.exe
+
+# ---- runtime state & logs (created on each device) ----
+state/
+logs/
+*.log
+
+# ---- test run artifacts (keep the test scripts themselves) ----
+test/devA/
+test/devB/
+test/devC/
+test/registry-state/
+test/exe-reg/
+test/exe-game/
+
+# ---- local environment ----
+.agentenv/

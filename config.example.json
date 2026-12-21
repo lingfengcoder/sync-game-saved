@@ -1,0 +1,22 @@
+{
+  "registry": {
+    "url": "http://YOUR-NAS-IP:47850",
+    "token": "CHANGE-ME-shared-passphrase"
+  },
+  "agent": {
+    "httpPort": 47851,
+    "bindIp": ""
+  },
+  "backup": {
+    "keepPerFile": 10
+  },
+  "games": [
+    {
+      "key": "shadow-blade-zero",
+      "version": "v38",
+      "processName": "ShadowBladeZero",
+      "savePath": "C:/Users/YOU/Documents/My Games/ShadowBladeZero",
+      "enabled": true
+    }
+  ]
+}

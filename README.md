@@ -1,0 +1,113 @@
+# GameSaveP2PSync — 去中心化游戏存档同步（NAS 注册表 + 共享令牌）
+
+多台设备各自保留游戏存档，通过一个**常开 NAS 上的中心注册表**互相发现，做**确定性双向合并**。
+不使用广播：只有注册上来的设备才会被同步，且所有请求都带共享令牌，未授权设备连文件清单都拿不到。
+
+> 网络层（NAS 如何部署注册表、子网/EasyTier 如何互通）由使用者自行打通；本工具只负责
+> “读取注册表里有哪些客户端 → 与它们同步” 这一层逻辑。
+
+---
+
+## 架构
+
+```
+        ┌───────────────────── NAS (常开) ─────────────────────┐
+        │  registry.py  (Python stdlib, 单文件)                 │
+        │  端口 47850 · 共享令牌 · 持久化 registry.json          │
+        │  /register /peers /unregister /ping                    │
+        └────────▲──────────────────────────────▲──────────────┘
+                 │ 注册/心跳(出站)               │ 读 peers(出站)
+        ┌────────┴────────┐              ┌────────┴────────┐
+        │ 设备 A (Windows) │  ←—TCP 47851—→ │ 设备 B (Windows) │
+        │ Agent.ps1 常驻   │   拉清单/存档   │ Agent.ps1 常驻   │
+        │ sync.ps1 每轮    │  (令牌门控)     │ sync.ps1 每轮    │
+        └─────────────────┘              └─────────────────┘
+```
+
+- **registry.py**：跑在 NAS 上。设备启动时 `GET /register` 登记自己（deviceId/名称/IP/端口），
+  之后每 60 秒心跳刷新。同步端 `GET /peers?exclude=<自己>` 拿到“除我之外还注册了谁”。
+  所有登记/列取接口都校验 `X-Gss-Token`，令牌不对返回 403。
+- **lib/Agent.ps1**：每台设备常驻。开机自动注册 + 心跳；对外只读 HTTP 服务
+  `/ping`（开放）、`/manifest`、`/file`（后两者令牌门控，令牌不对 403）。只读，不写盘。
+- **sync.ps1**：一次性同步轮（prelaunch / postexit / manual）。读注册表 → 取对端清单 →
+  确定性合并 → 下载胜者（校验 SHA-256、覆盖前备份、保留对端 mtime）。
+- **lib/Common.ps1**：共享助手（配置/设备身份/日志/SHA-256/清单/锁/路径安全/HTTP 客户端）。
+
+## 文件清单
+
+| 路径 | 作用 |
+| --- | --- |
+| `registry.py` | NAS 中心注册表服务（部署到 NAS） |
+| `lib/Common.ps1` | 共享助手 |
+| `lib/Agent.ps1` | 设备常驻 agent（注册 + 只读文件服务） |
+| `sync.ps1` | 一次性同步轮 |
+| `config.example.json` | 配置模板（复制为 `config.json` 后改） |
+| `setup-firewall.ps1` | 每台设备放行 agent 端口（管理员，幂等） |
+| `test/run-registry-test.ps1` | 本机回环端到端测试（13 项断言） |
+
+## 配置（config.example.json → config.json）
+
+```jsonc
+{
+  "registry": {
+    "url": "http://YOUR-NAS-IP:47850",   // NAS 注册表地址（填你自己的）
+    "token": "CHANGE-ME-shared-passphrase" // 所有设备共用同一令牌
+  },
+  "agent":  { "httpPort": 47851, "bindIp": "" },  // bindIp 留空=自动选（优先私网 RFC1918 地址；多网卡机器可固定具体 IP）
+  "backup": { "keepPerFile": 10 },                 // 每个文件保留几份历史备份
+  "games": [
+    { "key": "shadow-blade-zero", "version": "v38",
+      "processName": "ShadowBladeZero",            // 进程在跑时跳过该游戏
+      "savePath": "C:/Users/YOU/.../ShadowBladeZero", "enabled": true }
+  ]
+}
+```
+
+> **所有设备必须用同一个 `registry.url` 和同一个 `token`**；`games[].key`/`version` 也要一致才会互比。
+> `deviceId` 每台设备自动生成并保存在 `state/device.json`，不要手工复制。
+
+## 部署
+
+1. **NAS**：把 `registry.py` 放到 NAS，起服务（需 Python 3）：
+   `python3 registry.py --host 0.0.0.0 --port 47850 --token '<令牌>' --state /path/registry.json`
+   并在 NAS 防火墙放行 47850（入站，限家庭子网）。注册表崩溃重启后会从 `registry.json` 恢复已登记设备。
+2. **每台 Windows 设备**：
+   - 复制整个 `GameSaveP2PSync` 目录到本机（如 `D:\download\GameSaveP2PSync`）。
+   - 复制 `config.example.json` → `config.json`，填 `registry.url`/`token` 和 `games[]`。
+   - 管理员运行 `setup-firewall.ps1`（放行 agent 端口；注册表在 NAS 侧，本机无需入站规则）。
+   - 跑一轮 `sync.ps1` 即可（它会自动拉起隐藏的 agent 进程并注册）。
+3. **接入游戏启动链**（可选）：把 `sync.ps1 -Mode prelaunch` 挂到启动前、`-Mode postexit` 挂到退出后。
+
+## 同步语义（v1）
+
+- **纯 PULL + 确定性合并**：每个文件在 {本地 + 所有可达对端} 里选胜者——**最新 mtime 胜，完全同值按 deviceId 最小胜**，
+  保证所有设备最终收敛到同一状态。
+- **覆盖前必备份**：本地旧文件先移入 `state/backups/<时间戳>/<game>/<rel>`，保留 `keepPerFile` 份。
+- **版本门**：`version` 不一致的游戏不参与合并（避免跨版本存档互相污染）。
+- **进程门**：游戏进程在跑时跳过该游戏（存档可能还在写）。
+- **只读对端 / 不删**：agent 只读；任何删除都不传播（对端没有的文件本地保留）。
+- **完整性**：下载后校验 SHA-256，不符则不动本地；拉来的文件保留对端 mtime。
+- **单轮锁**：`state/lock/sync.lock` 保证同设备同一时刻只跑一轮（>10 分钟的陈旧锁可被抢占）。
+
+## 安全
+
+- 注册门：没向注册表登记（或令牌不对）的设备不会出现在 `/peers`，自然不会被同步。
+- 令牌门：`/manifest`、`/file` 校验 `X-Gss-Token`，不对返回 403；注册表接口同样校验。
+- 只读 agent：对端只能读存档，不能写、不能列目录遍历（`Resolve-GssSafeFile` 拦截路径穿越）。
+- 令牌即访问边界：请把 `token` 当作口令保管；防火墙可再加子网限制（`setup-firewall.ps1 -RemoteAddress`）。
+
+## 测试（本机回环，已验证）
+
+```
+powershell -NoProfile -ExecutionPolicy Bypass -File test\run-registry-test.ps1
+```
+
+起本地注册表 + 两个设备 agent + 一个错误令牌 agent，断言 13 项：注册发现、新 mtime 胜、
+覆盖前备份、对端独有文件拉取、本地独有文件保留（不删）、版本门、SHA-256 一致、mtime 保留、
+注册门（错误令牌登记不上）、令牌门（匹配 200 / 不匹配 403 / 缺令牌 403）。**当前 13/13 通过。**
+
+## 证据分级
+
+- ✅ **已实测（本机回环）**：上述 13 项，2026-12-21，Python 3.15.2 + Windows PowerShell 5.1。
+- ⏳ **待目标环境实测**：真双机 + NAS 部署验收（需两台设备与 NAS 互相可达，NAS 注册表由使用者部署并确认访问方式）。
+  网络层互通不在本工具范围内。

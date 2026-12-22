@@ -1,0 +1,36 @@
+GameSaveP2PSync 随包数据：data/manifest.yaml
+==============================================
+
+来源：Ludusavi Manifest（社区维护的 PC 游戏存档位置清单）
+      https://github.com/mtkennerly/ludusavi-manifest
+快照日期：2026-12-22（取自本机 Ludusavi 当前 manifest.yaml，
+      sha256 4412451bfbdff314a6c2ff42c510ff39bb6e74c304697b994e7219c936b92ebe）
+原始数据主要来源：PCGamingWiki（https://www.pcgamingwiki.com/wiki/Home）
+
+用途：GameSaveP2PSync 的存档自动识别（savedetect.py）在找不到本机
+Ludusavi 清单时，用本快照做游戏名 / Steam ID 的查表匹配（只读、仅展示用）。
+更新方式：用更新的 manifest.yaml 覆盖本文件并重新打包即可。
+
+----- 以下为上游 LICENSE 原文（MIT） -----
+
+MIT License
+
+Copyright (c) 2020 Matthew T. Kennerly (mtkennerly)
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.

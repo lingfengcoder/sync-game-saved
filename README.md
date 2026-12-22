@@ -37,6 +37,10 @@
 
 | 路径 | 作用 |
 | --- | --- |
+| `gui.py` | 设备端控制面板（tkinter 单文件 GUI，打包为单 EXE） |
+| `savedetect.py` | 存档目录/参数自动识别（启发式扫描 + 清单查名，纯标准库） |
+| `data/manifest.yaml` | Ludusavi 社区存档清单快照（MIT，随 EXE 打包；本机未装 Ludusavi 时查名兜底，更新=覆盖重打包） |
+| `data/manifest-LICENSE.txt` | 上游 MIT 许可与来源署名 |
 | `registry.py` | NAS 中心注册表服务（部署到 NAS） |
 | `lib/Common.ps1` | 共享助手 |
 | `lib/Agent.ps1` | 设备常驻 agent（注册 + 只读文件服务） |

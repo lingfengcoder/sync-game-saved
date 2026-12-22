@@ -6,7 +6,9 @@
   1. 文件系统标记扫描：Unreal 引擎 <X>/Saved（优先兄弟 SaveGames）与通用
      存档目录名（saves/SaveData/Profile…）；系统/缓存目录剪枝 + 节点预算防跑飞。
   2. Ludusavi manifest.yaml：流式解析游戏条目，用路径特征段把候选挂到游戏名
-     与 Steam ID（仅用于展示）。
+     与 Steam ID（仅用于展示）。本机没有 Ludusavi 时回退到随包的
+     data/manifest.yaml 快照（上游 MIT 许可，见 data/manifest-LICENSE.txt），
+     因此查名能力不依赖 Ludusavi 是否安装。
   3. Ludusavi config.yaml：backup.path / roots 作为扫描根。
   4. %USERPROFILE%/Documents/Saved Games（常见系统存档点）。
 
@@ -20,6 +22,7 @@
 import json
 import os
 import re
+import sys
 
 # ---------------------------------------------------------------- constants --
 VERSION_RE = re.compile(
@@ -52,6 +55,16 @@ GENERIC_TOKENS = {
 def default_ludusavi_dir():
     base = os.environ.get('APPDATA') or ''
     return os.path.join(base, 'ludusavi') if base else ''
+
+
+def bundled_manifest_path():
+    """随包内置的 manifest 快照（上游 MIT 许可，见 data/manifest-LICENSE.txt）。
+
+    冻结运行取 PyInstaller 解包目录（sys._MEIPASS），源码运行取本模块旁的
+    data/。返回空串表示快照不存在（调用方按"无清单"处理）。"""
+    base = getattr(sys, '_MEIPASS', None) or os.path.dirname(os.path.abspath(__file__))
+    p = os.path.join(base, 'data', 'manifest.yaml')
+    return p if os.path.isfile(p) else ''
 
 
 def load_ludusavi(ludusavi_dir=None):
@@ -378,6 +391,8 @@ def detect(roots=None, budget=150000, max_depth=6, use_ludusavi=True,
     if mp is None and use_ludusavi:
         d = ludusavi_dir or default_ludusavi_dir()
         mp = os.path.join(d, 'manifest.yaml') if d else ''
+        if not (mp and os.path.isfile(mp)):
+            mp = bundled_manifest_path()  # 随包快照兜底：没装 Ludusavi 也能查名
     if mp and os.path.isfile(mp):
         try:
             _enrich(cands, scan_manifest(mp))

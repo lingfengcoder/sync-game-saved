@@ -726,11 +726,24 @@ class App:
         except Exception:
             pass
         if err is not None:
-            self.log('自动识别失败：%r' % (err,))
+            msg = '自动识别失败：%r' % (err,)
+            self.log(msg)
+            self.result(msg)
+            try:
+                messagebox.showerror('自动识别失败', str(err), parent=top)
+            except Exception:
+                pass
             return
         if not cands:
-            self.log('未识别到存档目录%s，请手动填写或点浏览…'
-                     % ('（扫描未达预算即停）' if partial else ''))
+            msg = ('未识别到存档目录%s：已扫描 Ludusavi 配置的目录与「文档/Saved Games」，'
+                   '未找到疑似存档目录。可手动填写或点浏览。'
+                   % ('（扫描未达预算即停）' if partial else ''))
+            self.log(msg)
+            self.result(msg)
+            try:
+                messagebox.showinfo('未识别到存档目录', msg, parent=top)
+            except Exception:
+                pass
             return
         if partial:
             self.log('（注意：扫描达到节点预算提前停止，结果可能不全）')
@@ -764,6 +777,7 @@ class App:
             msg += '；已有值未覆盖：%s' % '、'.join(skipped)
         self.log(msg)
         self.log('  存档目录：%s' % c['savePath'])
+        self.result(msg + '\n存档目录：%s' % c['savePath'])
 
     def _pick_candidate(self, top, cands, vars_, vpath):
         pk = tk.Toplevel(top)

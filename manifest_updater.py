@@ -41,24 +41,41 @@ DEFAULT_THROTTLE_S = 24 * 3600
 
 
 # ------------------------------------------------------------------ http ----
-def _http_get(url, timeout, headers=None, max_bytes=64 * 1024 * 1024):
+def normalize_proxy(p):
+    """代理地址归一化：空 → None（直连）；无协议前缀补 http://；原样返回合法串。"""
+    s = str(p or '').strip()
+    if not s:
+        return None
+    if '://' not in s:
+        s = 'http://' + s
+    return s
+
+
+def _http_get(url, timeout, headers=None, max_bytes=64 * 1024 * 1024, proxy=None):
     h = {'User-Agent': USER_AGENT}
     h.update(headers or {})
     req = urllib.request.Request(url, headers=h)
-    with urllib.request.urlopen(req, timeout=timeout) as r:
+    if proxy:
+        opener = urllib.request.build_opener(
+            urllib.request.ProxyHandler({'http': proxy, 'https': proxy}))
+        resp = opener.open(req, timeout=timeout)
+    else:
+        resp = urllib.request.urlopen(req, timeout=timeout)
+    with resp as r:
         data = r.read(max_bytes + 1)
     if len(data) > max_bytes:
         raise ValueError('response exceeds %d bytes' % max_bytes)
     return data
 
 
-def fetch_latest_commit(timeout=10, url=None):
+def fetch_latest_commit(timeout=10, url=None, proxy=None):
     """轻量版本探测：上游最近一次触及 data/manifest.yaml 的提交。
 
     返回 {'sha', 'date'}（date 形如 2026-12-21T23:59:19Z）；离线/异常返回 None。"""
     try:
         data = _http_get(url or COMMITS_URL, timeout,
-                         headers={'Accept': 'application/vnd.github+json'})
+                         headers={'Accept': 'application/vnd.github+json'},
+                         proxy=proxy)
         arr = json.loads(data.decode('utf-8', 'replace'))
         if isinstance(arr, list) and arr and isinstance(arr[0], dict):
             e = arr[0]
@@ -69,13 +86,13 @@ def fetch_latest_commit(timeout=10, url=None):
     return None
 
 
-def download_manifest(timeout=120, mirrors=None):
+def download_manifest(timeout=120, mirrors=None, proxy=None):
     """按镜像顺序下载清单。返回 (bytes, source_url)；全部失败返回 (None, None)。"""
     urls = list(mirrors) if mirrors else [API_RAW_URL, JSDELIVR_URL]
     for u in urls:
         hdr = {'Accept': 'application/vnd.github.raw'} if 'api.github.com' in u else None
         try:
-            return _http_get(u, timeout, headers=hdr), u
+            return _http_get(u, timeout, headers=hdr, proxy=proxy), u
         except Exception:
             continue
     return None, None
@@ -203,7 +220,8 @@ def _atomic_write_cache(cache_path, data):
 
 def refresh(cache_path, meta_path, throttle_s=DEFAULT_THROTTLE_S,
             check_timeout=10, dl_timeout=120, min_entries=1000,
-            min_bytes=1024 * 1024, force=False, commits_url=None, mirrors=None):
+            min_bytes=1024 * 1024, force=False, commits_url=None, mirrors=None,
+            proxy=None):
     """查版本 →（有更新才）下载 → 校验 → 原子替换缓存。同步阻塞，调用方放 worker。
 
     返回 dict，status ∈ updated | up-to-date | throttled | offline |
@@ -219,7 +237,7 @@ def refresh(cache_path, meta_path, throttle_s=DEFAULT_THROTTLE_S,
             out.update(status='throttled', last_check=meta.get('last_check_utc'))
             return out
 
-        latest = fetch_latest_commit(check_timeout, url=commits_url)
+        latest = fetch_latest_commit(check_timeout, url=commits_url, proxy=proxy)
         if latest is None:
             out['status'] = 'offline'
         else:
@@ -228,7 +246,7 @@ def refresh(cache_path, meta_path, throttle_s=DEFAULT_THROTTLE_S,
             if not needs_update(latest, base):
                 out.update(status='up-to-date', latest=latest)
             else:
-                data, src = download_manifest(dl_timeout, mirrors=mirrors)
+                data, src = download_manifest(dl_timeout, mirrors=mirrors, proxy=proxy)
                 if data is None:
                     out.update(status='download-failed', latest=latest)
                 elif len(data) < min_bytes:

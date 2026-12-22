@@ -73,6 +73,27 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
 
+class ProxyHandler(BaseHTTPRequestHandler):
+    """迷你 HTTP 代理：把绝对形式 GET 转发给源站（仅 http，离线测试够用）。"""
+
+    def do_GET(self):
+        try:
+            import urllib.request as ur
+            with ur.urlopen(self.path, timeout=5) as r:
+                body, code = r.read(), r.status
+            self.send_response(code)
+            self.send_header('Content-Length', str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+        except Exception:
+            self.send_response(502)
+            self.send_header('Content-Length', '0')
+            self.end_headers()
+
+    def log_message(self, *a):
+        pass
+
+
 def commits_body():
     return json.dumps([{'sha': LATEST_SHA,
                         'commit': {'committer': {'date': LATEST_DATE}}}]).encode()
@@ -177,6 +198,28 @@ def main():
               repr(names))
         shutil.rmtree(empty, ignore_errors=True)
         shutil.rmtree(root, ignore_errors=True)
+
+        print('[10] 代理：normalize_proxy + 经迷你代理探测/下载')
+        check('空→None', mu.normalize_proxy('') is None)
+        check('空白→None', mu.normalize_proxy('   ') is None)
+        check('无协议→补 http://',
+              mu.normalize_proxy('127.0.0.1:7890') == 'http://127.0.0.1:7890')
+        check('带协议→原样',
+              mu.normalize_proxy('http://p:1') == 'http://p:1')
+        psrv = HTTPServer(('127.0.0.1', 0), ProxyHandler)
+        threading.Thread(target=psrv.serve_forever, daemon=True).start()
+        pbase = 'http://127.0.0.1:%d' % psrv.server_address[1]
+        lat = mu.fetch_latest_commit(5, url=commits_url, proxy=pbase)
+        check('经代理探测', bool(lat) and lat.get('sha') == LATEST_SHA, repr(lat))
+        pdata, psrc = mu.download_manifest(10, mirrors=[raw_url], proxy=pbase)
+        check('经代理下载', pdata == FAKE_YAML, repr(psrc))
+        # 注意：Python 3.15 的 urllib 对**环回目标**有代理 bypass（ProxyHandler.proxy_open
+        # 里 proxy_bypass(req.host) 命中即直连，与代理地址无关），所以"死代理→优雅失败"
+        # 必须用非环回目标测；真实目标是 api.github.com（非环回），代理必然生效。
+        lat2 = mu.fetch_latest_commit(3, url='http://192.0.2.1:9/commits',
+                                      proxy='http://192.0.2.1:1')
+        check('死代理+非环回目标→None', lat2 is None, repr(lat2))
+        psrv.shutdown()
     finally:
         srv.shutdown()
         shutil.rmtree(tmp, ignore_errors=True)

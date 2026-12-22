@@ -334,6 +334,14 @@ class App:
         self.manifest_btn = ttk.Button(r2, text='检查表更新',
                                        command=lambda: self._check_manifest(True))
         self.manifest_btn.pack(fill='x', pady=2)
+        ttk.Separator(r2).pack(fill='x', pady=6)
+        ttk.Label(r2, text='下载代理(可选)', foreground=D_FG_DIM).pack(fill='x')
+        self.proxy_var = tk.StringVar(
+            value=str((self.cfg.get('ui') or {}).get('manifestProxy', '') or ''))
+        ttk.Entry(r2, textvariable=self.proxy_var, width=14).pack(fill='x', pady=(0, 2))
+        ttk.Label(r2, text='例 http://127.0.0.1:7890\n留空=直连',
+                  foreground=D_FG_DIM, wraplength=104,
+                  justify='left').pack(fill='x')
 
         # ---- 设备状态 ----
         f4 = ttk.LabelFrame(self.root, text=' 设备状态（来自注册中心；在线=直接探测对方 /ping 成功） ')
@@ -396,7 +404,10 @@ class App:
             'agent': {'httpPort': port, 'bindIp': self.bind_var.get().strip()},
             'backup': old.get('backup', {'keepPerFile': 10}),
             'games': old.get('games', []),
-            'ui': {'autoStartAgent': bool(self.autostart_var.get())},
+            'ui': {'autoStartAgent': bool(self.autostart_var.get()),
+                   'manifestProxy': (self.proxy_var.get().strip()
+                                     if hasattr(self, 'proxy_var')
+                                     else str((old.get('ui') or {}).get('manifestProxy', '') or ''))},
         }
         save_config(self.cfg)
         self.log('配置已保存：%s' % CONFIG_PATH)
@@ -757,10 +768,20 @@ class App:
             pass
         self.manifest_var.set('清单表：正在检查更新…')
         cache, meta_p = self._manifest_cache_paths()
+        proxy_raw = (self.proxy_var.get().strip()
+                     if hasattr(self, 'proxy_var') else '')
+        proxy = manifest_updater.normalize_proxy(proxy_raw)
+        if proxy_raw != str((self.cfg.get('ui') or {}).get('manifestProxy', '') or ''):
+            self.cfg.setdefault('ui', {})['manifestProxy'] = proxy_raw
+            try:
+                save_config(self.cfg)
+            except Exception:
+                pass
 
         def worker():
             try:
-                res = manifest_updater.refresh(cache, meta_p, force=manual)
+                res = manifest_updater.refresh(cache, meta_p, force=manual,
+                                               proxy=proxy)
                 err = None
             except Exception as e:
                 res, err = {'status': 'error'}, e
@@ -787,7 +808,8 @@ class App:
             pass  # 24h 内自动路径已查过，静默
         elif st == 'offline':
             if manual:
-                self.log('连不上更新源（离线/被墙），继续沿用当前清单表')
+                self.log('连不上更新源（离线/被墙），继续沿用当前清单表；'
+                         '被墙时可在「下载代理」填代理地址后重试')
         elif st in ('download-failed', 'verify-failed'):
             self.log('游戏清单表更新失败（%s），继续沿用当前表：%s'
                      % (st, res.get('error') or ''))

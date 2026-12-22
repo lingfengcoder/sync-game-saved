@@ -566,8 +566,8 @@ class App:
         top.transient(self.root); top.grab_set()
         top.geometry('520x260')
         top.configure(bg=D_BG)
-        frm = ttk.Frame(top, padx=12, pady=10)
-        frm.pack(fill='both', expand=True)
+        frm = ttk.Frame(top)
+        frm.pack(fill='both', expand=True, padx=12, pady=10)
         vars_ = {}
         rows = [('游戏标识 key（对端按此匹配，建议英文）：', 'key'),
                 ('版本（版本门：与对端一致才同步，如 v38）：', 'version'),

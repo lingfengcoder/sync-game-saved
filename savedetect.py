@@ -6,7 +6,7 @@
   1. 文件系统标记扫描：Unreal 引擎 <X>/Saved（优先兄弟 SaveGames）与通用
      存档目录名（saves/SaveData/Profile…）；系统/缓存目录剪枝 + 节点预算防跑飞。
   2. Ludusavi manifest.yaml：流式解析游戏条目，用路径特征段把候选挂到游戏名
-     与 Steam ID（仅用于展示）。本机没有 Ludusavi 时回退到随包的
+     与 Steam ID（仅用于展示）。表源（2026-12-22 拍板）：EXE 随包快照 / 自动刷新缓存（git），不读本机 Ludusavi 的表
      data/manifest.yaml 快照（上游 MIT 许可，见 data/manifest-LICENSE.txt），
      因此查名能力不依赖 Ludusavi 是否安装。
   3. Ludusavi config.yaml：backup.path / roots 作为扫描根。
@@ -464,14 +464,13 @@ def detect(roots=None, budget=150000, max_depth=6, use_ludusavi=True,
 
     mp = manifest_path
     if mp is None and use_ludusavi:
-        d = ludusavi_dir or default_ludusavi_dir()
-        mp = os.path.join(d, 'manifest.yaml') if d else ''
-        if not (mp and os.path.isfile(mp)):
-            # 自动刷新出的缓存优先于随包快照（manifest_updater.py 产物）
-            if manifest_cache_path and os.path.isfile(manifest_cache_path):
-                mp = manifest_cache_path
-            else:
-                mp = bundled_manifest_path()  # 随包快照兜底：没装 Ludusavi 也能查名
+        # 2026-12-22 用户拍板：只用 git 表——自动刷新缓存 / EXE 随包快照
+        # （同出 ludusavi-manifest GitHub 仓库）；本机 Ludusavi 的 manifest
+        # 一律不读（装了也不用），行为跨机器一致。
+        if manifest_cache_path and os.path.isfile(manifest_cache_path):
+            mp = manifest_cache_path
+        else:
+            mp = bundled_manifest_path()
 
     cands, partial = _scan_roots(rl, budget, max_depth) if rl else ([], False)
 

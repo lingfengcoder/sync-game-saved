@@ -22,6 +22,7 @@ gui.py - GameSaveP2PSync 设备端控制面板（tkinter，单文件 GUI）。
 import hashlib
 import json
 import os
+import savedetect
 import shutil
 import socket
 import subprocess
@@ -604,8 +605,110 @@ class App:
                 'enabled': bool(venabled.get()),
             }))
 
+        btn_detect = ttk.Button(frm, text='自动识别',
+                                command=lambda: self._auto_detect(vars_, vpath, top, btn_detect))
+        btn_detect.grid(row=5, column=0, sticky='w', pady=8)
         ttk.Button(frm, text='确定', command=ok).grid(row=5, column=1, sticky='e', pady=8)
         frm.columnconfigure(1, weight=1)
+
+    def _auto_detect(self, vars_, vpath, top, btn):
+        """存档目录/元数据自动识别：worker 线程扫描，结果经 after() 回主线程。"""
+        btn.configure(state='disabled', text='识别中…')
+        self.log('开始自动识别存档目录（扫描 Ludusavi 配置的目录与常见存档点，通常几秒）…')
+
+        def worker():
+            try:
+                cands, partial = savedetect.detect()
+                err = None
+            except Exception as e:
+                cands, partial, err = [], False, e
+            self.root.after(0, lambda: self._detect_done(cands, partial, err, vars_, vpath, top, btn))
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _detect_done(self, cands, partial, err, vars_, vpath, top, btn):
+        try:
+            btn.configure(state='normal', text='自动识别')
+        except Exception:
+            pass
+        if err is not None:
+            self.log('自动识别失败：%r' % (err,))
+            return
+        if not cands:
+            self.log('未识别到存档目录%s，请手动填写或点浏览…'
+                     % ('（扫描未达预算即停）' if partial else ''))
+            return
+        if partial:
+            self.log('（注意：扫描达到节点预算提前停止，结果可能不全）')
+        if len(cands) == 1:
+            self._fill_from_candidate(cands[0], vars_, vpath)
+            return
+        self._pick_candidate(top, cands, vars_, vpath)
+
+    def _fill_from_candidate(self, c, vars_, vpath):
+        filled, skipped = [], []
+        for name in ('key', 'version', 'processName'):
+            val = c.get(name) or ''
+            if not val:
+                continue
+            if vars_[name].get().strip():
+                skipped.append(name)
+            else:
+                vars_[name].set(val)
+                filled.append(name)
+        if c.get('savePath'):
+            if vpath.get().strip():
+                skipped.append('savePath')
+            else:
+                vpath.set(c['savePath'])
+                filled.append('savePath')
+        title = c.get('gameName') or os.path.basename(os.path.dirname(c['savePath']))
+        msg = '识别到「%s」' % title
+        if filled:
+            msg += '，已填入：%s' % '、'.join(filled)
+        if skipped:
+            msg += '；已有值未覆盖：%s' % '、'.join(skipped)
+        self.log(msg)
+        self.log('  存档目录：%s' % c['savePath'])
+
+    def _pick_candidate(self, top, cands, vars_, vpath):
+        pk = tk.Toplevel(top)
+        pk.title('识别结果（%d 个候选）' % len(cands))
+        pk.transient(top)
+        pk.grab_set()
+        pk.geometry('760x340')
+        pk.configure(bg=D_BG)
+        frm = ttk.Frame(pk)
+        frm.pack(fill='both', expand=True, padx=10, pady=8)
+        cols = ('game', 'path', 'ver', 'kind')
+        tv = ttk.Treeview(frm, columns=cols, show='headings', height=9)
+        for cid, txt, w in (('game', '游戏', 170), ('path', '存档目录', 360),
+                            ('ver', '版本', 56), ('kind', '类型', 64)):
+            tv.heading(cid, text=txt)
+            tv.column(cid, width=w, anchor='w')
+        for c in cands:
+            title = c.get('gameName') or os.path.basename(os.path.dirname(c['savePath']))
+            tv.insert('', 'end', values=(title, c['savePath'], c.get('version') or '-',
+                                         'Unreal' if c.get('kind') == 'unreal' else '通用'))
+        sb = ttk.Scrollbar(frm, orient='vertical', command=tv.yview)
+        tv.configure(yscrollcommand=sb.set)
+        sb.pack(side='right', fill='y')
+        tv.pack(side='left', fill='both', expand=True)
+
+        def chosen(_event=None):
+            sel = tv.selection()
+            if not sel:
+                return
+            idx = tv.index(sel[0])
+            if 0 <= idx < len(cands):
+                self._fill_from_candidate(cands[idx], vars_, vpath)
+                pk.destroy()
+
+        tv.bind('<Double-1>', chosen)
+        bar = ttk.Frame(pk)
+        bar.pack(fill='x', padx=10, pady=(0, 8))
+        ttk.Button(bar, text='选用', command=chosen).pack(side='right')
+        ttk.Button(bar, text='关闭', command=pk.destroy).pack(side='right', padx=6)
 
     def _apply_game(self, key, game):
         games = [g for g in self.cfg.get('games', []) if g['key'] != key]

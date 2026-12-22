@@ -1,0 +1,394 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""savedetect.py — 存档目录与元数据自动识别（纯标准库、best-effort、零第三方依赖）。
+
+信号源（任一缺失不影响其余，全部只读）：
+  1. 文件系统标记扫描：Unreal 引擎 <X>/Saved（优先兄弟 SaveGames）与通用
+     存档目录名（saves/SaveData/Profile…）；系统/缓存目录剪枝 + 节点预算防跑飞。
+  2. Ludusavi manifest.yaml：流式解析游戏条目，用路径特征段把候选挂到游戏名
+     与 Steam ID（仅用于展示）。
+  3. Ludusavi config.yaml：backup.path / roots 作为扫描根。
+  4. %USERPROFILE%/Documents/Saved Games（常见系统存档点）。
+
+元数据推断：
+  version         路径中的 vNN 词元（如「影之刃零 v38 解压即玩版」→ v38）；
+  processName/exe 存档锚点内有界搜索 *.exe，优先词干匹配项目目录名；
+  key             进程名小写净化（去 Project 前缀）。
+
+本模块不触碰 Tk；GUI 应在线程里调用 detect()，再把结果交回主线程。
+"""
+import json
+import os
+import re
+
+# ---------------------------------------------------------------- constants --
+VERSION_RE = re.compile(
+    r'(?:^|[\s_\-\.（(])(v\d{1,3}(?:\.\d{1,3}){0,2})(?:[\s_\-\.）)]|$)', re.I)
+UNREAL_SAVED = 'saved'
+UNREAL_SAVEGAMES = 'savegames'
+GENERIC_SAVE_NAMES = {
+    'saves', 'savedata', 'save data', 'savegames', 'saved games', 'gamesave',
+    'game saves', 'profile', 'profiledata', 'profile data',
+}
+JUNK_DIRS = {
+    '$recycle.bin', 'system volume information', 'windows', 'windowsapps',
+    'node_modules', '.git', '.svn', '__pycache__', 'cache', 'caches',
+    'temp', 'tmp', 'appdata', 'winsxs', 'assembly', 'installer',
+    'package caches',
+}
+SAVE_EXT = {'.sav', '.dat', '.json', '.ini', '.xml', '.vdf', '.zip', '.7z',
+            '.db', '.sqlite', '.profile', '.cfg'}
+# manifest 路径特征段里的通用词（不作为游戏指纹）
+GENERIC_TOKENS = {
+    'saved', 'savegames', 'save', 'saves', 'savedata', 'steam', 'windows',
+    'config', 'configs', 'setting', 'settings', 'userdata', 'remote',
+    'remotedata', 'documents', 'games', 'game', 'data', 'files', 'store',
+    'epic', 'gog', 'origin', 'uplay', 'cloud', 'backup', 'local',
+    'localappdata', 'appdata',
+}
+
+
+# ------------------------------------------------------------ ludusavi ------
+def default_ludusavi_dir():
+    base = os.environ.get('APPDATA') or ''
+    return os.path.join(base, 'ludusavi') if base else ''
+
+
+def load_ludusavi(ludusavi_dir=None):
+    """从 config.yaml 提取 backup.path 与 roots[].path（行级解析，免依赖）。"""
+    d = ludusavi_dir or default_ludusavi_dir()
+    backup_path, roots = '', []
+    if not d:
+        return backup_path, roots
+    cfg = os.path.join(d, 'config.yaml')
+    section = ''
+    try:
+        with open(cfg, 'r', encoding='utf-8', errors='replace') as f:
+            for line in f:
+                s = line.rstrip('\n')
+                if s and s[0] not in (' ', '\t', '-'):
+                    section = s.rstrip(':').strip().lower()
+                    continue
+                m = re.search(r'path:\s*(.+)$', s)
+                if not m:
+                    continue
+                val = m.group(1).strip()
+                try:
+                    val = json.loads(val)
+                except Exception:
+                    val = val.strip('"').strip("'")
+                if not isinstance(val, str) or not val:
+                    continue
+                if section == 'backup':
+                    backup_path = val
+                elif section == 'roots':
+                    roots.append(val)
+    except OSError:
+        pass
+    return backup_path, roots
+
+
+def scan_manifest(path, max_bytes=64 * 1024 * 1024):
+    """流式解析 Ludusavi manifest：返回 [(游戏名, 特征段集合, steamId)]。
+
+    只取双引号内含 '/' 的路径模式，切段后保留长度>=4 的纯字母数字段（去扩展名、
+    去通用词），作为游戏指纹。steamId 优先 `steam: id:`，退而 `steamExtra` 首项。
+    """
+    games = []
+    name, tokens, steam = None, set(), ''
+    prev_steam = prev_extra = False
+    try:
+        with open(path, 'r', encoding='utf-8', errors='replace') as f:
+            read = 0
+            for line in f:
+                read += len(line)
+                if read > max_bytes:
+                    break
+                if line[:1] not in (' ', '\t', '-') and line.rstrip().endswith(':'):
+                    if name:
+                        games.append((name, tokens, steam))
+                    name = line.rstrip()[:-1].strip() or None
+                    tokens, steam = set(), ''
+                    prev_steam = prev_extra = False
+                    continue
+                if name is None:
+                    continue
+                s = line.strip()
+                if prev_steam:
+                    m = re.match(r'id:\s*(\d+)\s*$', s)
+                    if m:
+                        steam = m.group(1)
+                    prev_steam = False
+                    if s:
+                        continue
+                if s == 'steam:':
+                    prev_steam = True
+                    continue
+                if s == 'steamExtra:':
+                    prev_extra = True
+                    continue
+                if prev_extra:
+                    m = re.match(r'-\s*(\d+)\s*$', s)
+                    if m:
+                        if not steam:
+                            steam = m.group(1)
+                        prev_extra = False
+                        continue
+                    if s and not s.startswith('-'):
+                        prev_extra = False
+                for m in re.finditer(r'"([^"]+)"', line):
+                    pat = m.group(1)
+                    if '/' not in pat:
+                        continue
+                    for seg in pat.split('/'):
+                        seg = seg.strip()
+                        if not seg or seg.startswith(('*', '<')):
+                            continue
+                        seg = re.sub(r'\.[A-Za-z0-9]{1,5}$', '', seg)
+                        if len(seg) >= 4 and re.fullmatch(r'[A-Za-z0-9_]+', seg):
+                            t = seg.lower()
+                            if t not in GENERIC_TOKENS:
+                                tokens.add(t)
+    except OSError:
+        pass
+    if name:
+        games.append((name, tokens, steam))
+    return games
+
+
+def _enrich(cands, games):
+    for c in cands:
+        segs = {p.lower() for p in c['savePath'].replace('/', os.sep).split(os.sep)
+                if len(p) >= 4}
+        best = None
+        for gname, gtokens, gsteam in games:
+            if not gtokens:
+                continue
+            inter = gtokens & segs
+            if inter:
+                rank = (len(inter), len(max(inter, key=len)))
+                if best is None or rank > best[0]:
+                    best = (rank, gname, gsteam)
+        if best:
+            c['gameName'] = best[1]
+            c['steamId'] = best[2]
+
+
+# ------------------------------------------------------------ filesystem ----
+def has_save_files(d, max_dirs=80, max_files=400):
+    n = 0
+    try:
+        with os.scandir(d) as it:
+            for e in it:
+                n += 1
+                if n > max_files:
+                    return True
+                try:
+                    if e.is_file(follow_symlinks=False):
+                        if os.path.splitext(e.name)[1].lower() in SAVE_EXT:
+                            return True
+                    elif e.is_dir(follow_symlinks=False):
+                        with os.scandir(e.path) as it2:
+                            for e2 in it2:
+                                n += 1
+                                if n > max_files:
+                                    return True
+                                try:
+                                    if (e2.is_file(follow_symlinks=False)
+                                            and os.path.splitext(e2.name)[1].lower() in SAVE_EXT):
+                                        return True
+                                except OSError:
+                                    continue
+                except OSError:
+                    continue
+    except OSError:
+        return False
+    return False
+
+
+def _scan_roots(roots, budget, max_depth):
+    cands = {}
+    state = {'nodes': 0, 'partial': False}
+
+    def add(save_path, kind, score, root):
+        rp = os.path.realpath(save_path)
+        old = cands.get(rp)
+        if old is not None:
+            if score > old['score']:
+                old.update(score=score, kind=kind, savePath=save_path)
+            return
+        rel = os.path.relpath(save_path, root)
+        if rel in ('.', '..') or rel.startswith('..'):
+            anchor = save_path
+        else:
+            anchor = os.path.join(root, rel.split(os.sep)[0])
+        cands[rp] = {
+            'savePath': save_path, 'kind': kind, 'score': score, 'anchor': anchor,
+            'gameName': '', 'steamId': '', 'version': '',
+            'processName': '', 'exePath': '', 'key': '',
+        }
+
+    def visit(d, depth, root):
+        if state['nodes'] > budget:
+            state['partial'] = True
+            return
+        state['nodes'] += 1
+        try:
+            entries = list(os.scandir(d))
+        except OSError:
+            return
+        subs = []
+        for e in entries:
+            if state['nodes'] > budget:
+                state['partial'] = True
+                return
+            try:
+                if not e.is_dir(follow_symlinks=False):
+                    continue
+                low = e.name.lower()
+            except OSError:
+                continue
+            if low in JUNK_DIRS:
+                continue
+            if low == UNREAL_SAVED:
+                sg = None
+                try:
+                    for child in os.scandir(e.path):
+                        try:
+                            if (child.is_dir(follow_symlinks=False)
+                                    and child.name.lower() == UNREAL_SAVEGAMES):
+                                sg = child.path
+                                break
+                        except OSError:
+                            continue
+                except OSError:
+                    pass
+                if sg:
+                    add(sg, 'unreal', 100, root)
+                else:
+                    add(e.path, 'unreal', 80, root)
+                continue
+            if low in GENERIC_SAVE_NAMES:
+                if has_save_files(e.path):
+                    add(e.path, 'generic', 60, root)
+                continue
+            subs.append(e.path)
+        if depth < max_depth:
+            for p in subs:
+                visit(p, depth + 1, root)
+
+    for r in roots:
+        visit(r, 0, r)
+    return list(cands.values()), state['partial']
+
+
+# ------------------------------------------------------------- metadata -----
+def guess_version(path):
+    m = VERSION_RE.search(path)
+    return m.group(1).lower() if m else ''
+
+
+def find_exes(anchor, budget=20000, max_depth=6, limit=40):
+    found = []
+    state = {'n': 0}
+
+    def visit(d, depth):
+        if state['n'] > budget or len(found) >= limit:
+            return
+        state['n'] += 1
+        try:
+            entries = list(os.scandir(d))
+        except OSError:
+            return
+        for e in entries:
+            if state['n'] > budget or len(found) >= limit:
+                return
+            try:
+                if e.is_file(follow_symlinks=False):
+                    if e.name.lower().endswith('.exe'):
+                        found.append(e.path)
+                elif (e.is_dir(follow_symlinks=False) and depth < max_depth
+                        and e.name.lower() not in JUNK_DIRS):
+                    visit(e.path, depth + 1)
+            except OSError:
+                continue
+
+    visit(anchor, 0)
+    return found
+
+
+def pick_exe(exes, project_dir_name):
+    if not exes:
+        return ''
+    proj = (project_dir_name or '').lower()
+    for p in exes:
+        stem = os.path.splitext(os.path.basename(p))[0].lower()
+        if len(stem) >= 3 and proj and (stem in proj or proj in stem):
+            return p
+    return exes[0]
+
+
+def project_name(c):
+    """存档路径向上剥掉标记层（SaveGames/Saved/saves…）后的项目目录名。"""
+    p = c['savePath']
+    while True:
+        b = os.path.basename(p).lower()
+        if b in (UNREAL_SAVEGAMES, UNREAL_SAVED) or b in GENERIC_SAVE_NAMES:
+            parent = os.path.dirname(p)
+            if parent and parent != p:
+                p = parent
+                continue
+        break
+    return os.path.basename(p)
+
+
+def key_from(name):
+    if not name:
+        return ''
+    k = re.sub(r'[^a-z0-9]+', '-', name.lower()).strip('-')
+    if k.startswith('project-'):
+        k = k[len('project-'):]
+    elif k.startswith('project') and len(k) > 8:
+        k = k[7:].lstrip('-')
+    return k
+
+
+# ------------------------------------------------------------ orchestrator --
+def detect(roots=None, budget=150000, max_depth=6, use_ludusavi=True,
+           manifest_path=None, ludusavi_dir=None):
+    """返回 (candidates, partial)。candidates 按 score 降序；每项为 dict：
+    savePath/kind/score/gameName/steamId/version/processName/exePath/key/anchor。
+    """
+    rl = list(roots or [])
+    if use_ludusavi:
+        bp, lroots = load_ludusavi(ludusavi_dir)
+        for r in [bp] + list(lroots):
+            if r and os.path.isdir(r) and r not in rl:
+                rl.append(r)
+    doc = os.path.join(os.environ.get('USERPROFILE', ''), 'Documents', 'Saved Games')
+    if doc and os.path.isdir(doc) and doc not in rl:
+        rl.append(doc)
+    rl = [r for r in rl if r and os.path.isdir(r)]
+    if not rl:
+        return [], False
+
+    cands, partial = _scan_roots(rl, budget, max_depth)
+
+    mp = manifest_path
+    if mp is None and use_ludusavi:
+        d = ludusavi_dir or default_ludusavi_dir()
+        mp = os.path.join(d, 'manifest.yaml') if d else ''
+    if mp and os.path.isfile(mp):
+        try:
+            _enrich(cands, scan_manifest(mp))
+        except Exception:
+            pass
+
+    for c in cands:
+        c['version'] = guess_version(c['savePath'])
+        exe = pick_exe(find_exes(c['anchor']), project_name(c))
+        c['exePath'] = exe
+        c['processName'] = os.path.splitext(os.path.basename(exe))[0] if exe else ''
+        c['key'] = key_from(c['processName'] or project_name(c))
+    cands.sort(key=lambda c: (-c['score'], c['savePath'].lower()))
+    return cands, partial

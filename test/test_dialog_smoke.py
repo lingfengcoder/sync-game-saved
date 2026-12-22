@@ -49,6 +49,10 @@ def check_dialog(label, open_fn, min_labels=4):
     entries = [w for w in inner if w.winfo_class() == 'TEntry']
     if len(entries) < 4:
         fail('%s dialog: expected >=4 entries, got %d' % (label, len(entries)))
+    buttons = [w for w in inner if w.winfo_class() == 'TButton']
+    btexts = [str(w.cget('text')) for w in buttons]
+    if not any('自动识别' in t for t in btexts):
+        fail('%s dialog: missing auto-detect button (got %r)' % (label, btexts))
     dlg.destroy()
     root_update()
 

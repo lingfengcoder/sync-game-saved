@@ -110,6 +110,7 @@ DEFAULT_CFG = {
     'agent': {'httpPort': DEFAULT_HTTP_PORT, 'bindIp': ''},
     'backup': {'keepPerFile': 10},
     'games': [],
+    'scanRoots': [],
     'ui': {'autoStartAgent': True},
 }
 
@@ -658,7 +659,7 @@ class App:
         top = tk.Toplevel(self.root)
         top.title(title)
         top.transient(self.root); top.grab_set()
-        top.geometry('520x260')
+        top.geometry('520x350')
         top.configure(bg=D_BG)
         frm = ttk.Frame(top)
         frm.pack(fill='both', expand=True, padx=12, pady=10)
@@ -679,6 +680,12 @@ class App:
         ).grid(row=3, column=2, padx=4)
         venabled = tk.BooleanVar(value=(game or {}).get('enabled', True))
         ttk.Checkbutton(frm, text='启用该游戏', variable=venabled).grid(row=4, column=1, sticky='w', pady=6)
+        ttk.Label(frm, text='附加扫描根（每行一个；解压版游戏所在目录填这里，自动识别一并扫描）：').grid(
+            row=5, column=0, columnspan=3, sticky='w', pady=(8, 2))
+        vtextra = tk.Text(frm, height=2, bg=D_BG2, fg=D_FG, insertbackground=D_FG,
+                          relief='solid', borderwidth=1)
+        vtextra.grid(row=6, column=0, columnspan=3, sticky='we', pady=(0, 2))
+        vtextra.insert('1.0', '\n'.join(self.cfg.get('scanRoots') or []))
 
         def ok():
             key = vars_['key'].get().strip()
@@ -689,6 +696,10 @@ class App:
             if not os.path.isdir(path):
                 messagebox.showwarning('目录不存在', '存档目录不存在：%s' % path, parent=top)
                 return
+            extra = [ln.strip() for ln in vtextra.get('1.0', 'end').splitlines() if ln.strip()]
+            if extra != (self.cfg.get('scanRoots') or []):
+                self.cfg['scanRoots'] = extra
+                save_config(self.cfg)
             self.root.after(0, top.destroy)
             self.root.after(10, lambda: self._apply_game(key, {
                 'key': key,
@@ -700,18 +711,19 @@ class App:
 
         btn_detect = ttk.Button(frm, text='自动识别',
                                 command=lambda: self._auto_detect(vars_, vpath, top, btn_detect))
-        btn_detect.grid(row=5, column=0, sticky='w', pady=8)
-        ttk.Button(frm, text='确定', command=ok).grid(row=5, column=1, sticky='e', pady=8)
+        btn_detect.grid(row=7, column=0, sticky='w', pady=8)
+        ttk.Button(frm, text='确定', command=ok).grid(row=7, column=1, sticky='e', pady=8)
         frm.columnconfigure(1, weight=1)
 
     def _auto_detect(self, vars_, vpath, top, btn):
         """存档目录/元数据自动识别：worker 线程扫描，结果经 after() 回主线程。"""
         btn.configure(state='disabled', text='识别中…')
-        self.log('开始自动识别存档目录（扫描 Ludusavi 配置的目录与常见存档点，通常几秒）…')
+        self.log('开始自动识别存档目录（扫描 Ludusavi 目录、附加扫描根与常见存档点，通常几秒）…')
 
         def worker():
             try:
                 cands, partial = savedetect.detect(
+                    roots=self.cfg.get('scanRoots') or None,
                     manifest_cache_path=self._manifest_cache_paths()[0])
                 err = None
             except Exception as e:
@@ -735,8 +747,9 @@ class App:
                 pass
             return
         if not cands:
-            msg = ('未识别到存档目录%s：已扫描 Ludusavi 配置的目录、「文档/Saved Games」与'
-                   '内置清单表的存档路径模式，未找到疑似存档目录。可手动填写或点浏览。'
+            msg = ('未识别到存档目录%s：已扫描 Ludusavi 配置的目录、附加扫描根、「文档/Saved Games」与'
+                   '内置清单表的存档路径模式，未找到疑似存档目录。解压版游戏可把所在目录填进'
+                   '「附加扫描根」再点识别；也可手动填写或点浏览。'
                    % ('（扫描未达预算即停）' if partial else ''))
             self.log(msg)
             self.result(msg)

@@ -172,10 +172,28 @@ def scan_manifest(path, max_bytes=64 * 1024 * 1024):
     return games
 
 
+# 结构段不是游戏特征：路径里的 saved/appdata/temp/steamapps 这类段在任何游戏身上
+# 都长一样，拿去和 manifest 模式段求交只会产生假匹配（2026-12-22 实锤：Temp 下的
+# 假树被 'temp' 段贴成 '2-in-1 Fluid Intelligence'，用户名段贴成 'Woodle Tree'）。
+_NON_IDENTIFYING_SEGMENTS = {
+    'saved', 'savegames', 'saves', 'save', 'appdata', 'local', 'localappdata',
+    'temp', 'tmp', 'users', 'documents', 'desktop', 'downloads', 'programdata',
+    'windowsapps', 'default', 'config', 'data', 'files', 'storage', 'profiles',
+    'profile', 'settings', 'unity3d', 'steam', 'steamapps', 'common', 'games', 'game',
+    # 实锤第二例：Barrimean 清单模式段里有 'test'，测试夹具目录 …\test\devA 被贴名
+    'test', 'tests', 'bin', 'obj', 'build', 'dist', 'debug', 'release',
+    'logs', 'log', 'cache', 'backup', 'backups',
+}
+
+
 def _enrich(cands, games):
+    # 用户名/上级目录段不是游戏特征：C:\Users\Administrator\... 的每条路径都含
+    # 'administrator'，会与 manifest 里含同名单段的模式（如 unity3d 路径）假匹配，
+    # 给任意存档目录贴错游戏名 → 跨机 key 对不上。2026-12-22 修复。
+    skip = _NON_IDENTIFYING_SEGMENTS | {os.environ.get('USERNAME', '').lower()}
     for c in cands:
         segs = {p.lower() for p in c['savePath'].replace('/', os.sep).split(os.sep)
-                if len(p) >= 4}
+                if len(p) >= 4 and p.lower() not in skip}
         best = None
         for gname, gtokens, gsteam in games:
             if not gtokens:
@@ -482,7 +500,7 @@ def manifest_file_candidates(path, max_bytes=64 * 1024 * 1024):
 
 
 # ------------------------------------------------------------ orchestrator --
-def detect(roots=None, budget=150000, max_depth=6, use_ludusavi=True,
+def detect(roots=None, budget=150000, max_depth=8, use_ludusavi=True,
            manifest_path=None, ludusavi_dir=None, manifest_cache_path=None):
     """返回 (candidates, partial)。candidates 按 score 降序；每项为 dict：
     savePath/kind/score/gameName/steamId/version/processName/exePath/key/anchor。

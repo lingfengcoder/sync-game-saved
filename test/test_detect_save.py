@@ -126,6 +126,32 @@ def main():
     fake = {'savePath': os.path.join(root, 'X', 'ProjY', 'Saved', 'SaveGames')}
     check(savedetect.project_name(fake) == 'ProjY', '剥标记层得项目目录名')
 
+    print('[6] 附加扫描根发现解压版结构')
+    extra = os.path.join(root, 'ZZZ_EXTRA_ROOT')
+    sg = os.path.join(extra, 'GameX', 'ProjectZZZ', 'Saved', 'SaveGames')
+    os.makedirs(sg)
+    open(os.path.join(sg, 'slot.sav'), 'wb').close()
+    cands6, _ = savedetect.detect(roots=[extra], budget=5000, use_ludusavi=False)
+    u6 = [c for c in cands6 if c['savePath'].lower().endswith('savegames')]
+    check(u6 and u6[0]['score'] == 100 and u6[0]['kind'] == 'unreal',
+          '附加扫描根下 Saved/SaveGames 应 100 分命中，实际=%r' % (u6 or cands6))
+
+    print('[7] _enrich 不把用户名段当游戏特征')
+    fc = [{'savePath': os.path.join('C:\\Users', os.environ.get('USERNAME', 'x'),
+                                    'AppData', 'Local', 'Temp', 't1', 'FakeGame',
+                                    'ProjX', 'Saved', 'SaveGames'),
+           'gameName': '', 'steamId': ''}]
+    savedetect._enrich(fc, [('Woodle Tree Adventures',
+                             {'administrator', 'woodle', 'tree'}, '495350')])
+    check(not fc[0]['gameName'], '用户名段不得命中游戏名，实际=%r' % fc[0]['gameName'])
+
+    print('[8] _enrich 不把结构段（temp/saved 等）当游戏特征')
+    fc8 = [{'savePath': 'C:\\Users\\someone\\AppData\\Local\\Temp\\t1\\G\\Saved\\SaveGames',
+            'gameName': '', 'steamId': ''}]
+    savedetect._enrich(fc8, [('2-in-1 Fluid Intelligence',
+                              {'temp', 'default', 'leveldb'}, '2388880')])
+    check(not fc8[0]['gameName'], '结构段不得命中游戏名，实际=%r' % fc8[0]['gameName'])
+
     if FAILURES:
         print('FAIL: %d 项未过' % len(FAILURES))
         sys.exit(1)

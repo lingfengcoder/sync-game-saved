@@ -295,7 +295,7 @@ class App:
     def __init__(self, root):
         self.root = root
         root.title('GameSaveP2PSync · 局域网存档同步')
-        root.geometry('1000x760')
+        root.geometry('1000x850')
         root.minsize(860, 620)
 
         self.cfg = load_config()
@@ -423,7 +423,9 @@ class App:
 
         # ---- 结果 / 日志 ----
         f5 = ttk.LabelFrame(self.root, text=' 同步结果 / 日志 ')
-        f5.pack(fill='x', **pad)
+        # side=bottom + before=f4：结果面板固定贴底、且在设备状态(f4)之前分配空间。
+        # 否则 pack 按调用序分配，窗口高度不够时最后打包的 f5/状态栏会被裁掉（日志写进不可见面板的 bug）。
+        f5.pack(side='bottom', fill='x', before=f4, **pad)
         self.result_box = tk.Text(f5, height=8, state='disabled', font=('Consolas', 9),
                                   bg=D_BG2, fg=D_FG, insertbackground=D_FG,
                                   relief='flat', padx=6, pady=4)
@@ -434,7 +436,7 @@ class App:
 
         self.status_var = tk.StringVar(value='就绪')
         ttk.Label(self.root, textvariable=self.status_var, anchor='w',
-                  foreground=D_FG_DIM).pack(fill='x', padx=10, pady=(0, 6))
+                  foreground=D_FG_DIM).pack(side='bottom', fill='x', before=f5, padx=10, pady=(0, 6))
 
     def _toggle_token(self):
         self.token_entry.configure(show='' if self.show_token.get() else '*')

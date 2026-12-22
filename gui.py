@@ -194,6 +194,65 @@ def port_open(host, port, timeout=2):
         return False
 
 
+def agent_probe_addrs(bind_ip):
+    """All plausible addresses a local Agent might listen on: explicit bindIp,
+    loopback, and EVERY non-link-local IPv4 the hostname resolves to.
+
+    Enumeration order disagrees across tools: on the 2026-12-22 incident box,
+    PowerShell Get-NetIPAddress (Resolve-GssBindIp) bound the agent to
+    10.126.126.2 while Python getaddrinfo returned 10.180.17.108 FIRST. The old
+    probe took only the first address, false-negatived the live agent, and
+    start_agent spawned a duplicate that died on the port conflict."""
+    addrs = []
+    if bind_ip:
+        addrs.append(bind_ip)
+    addrs.append('127.0.0.1')
+    try:
+        for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
+            ip = info[4][0]
+            if ip.startswith('127.') or ip.startswith('169.254.'):
+                continue
+            if ip not in addrs:
+                addrs.append(ip)
+    except Exception:
+        pass
+    return addrs
+
+
+def probe_agent(bind_ip, port, timeout=1):
+    """Probe every candidate address IN PARALLEL; return (any_hit, [hits]).
+
+    Parallel matters: black-hole NIC addresses each burn the full timeout, and
+    serial probing stacked ~1s per address (the old main-thread stall)."""
+    addrs = agent_probe_addrs(bind_ip)
+    hits = []
+
+    def one(a):
+        if port_open(a, port, timeout=timeout):
+            hits.append(a)
+
+    ts = [threading.Thread(target=one, args=(a,), daemon=True) for a in addrs]
+    for t in ts:
+        t.start()
+    for t in ts:
+        t.join(timeout=timeout + 1.5)
+    return bool(hits), hits
+
+
+def agent_log_tail(state_dir, max_lines=40):
+    """Last lines of the newest engine log (Write-GssLog puts agent AND sync
+    lines in <state_dir>/logs/sync-YYYYMMDD.log). Best-effort, [] on error."""
+    try:
+        import glob
+        files = sorted(glob.glob(os.path.join(state_dir, 'logs', 'sync-*.log')))
+        if not files:
+            return []
+        with open(files[-1], 'r', encoding='utf-8', errors='replace') as f:
+            return f.readlines()[-max_lines:]
+    except Exception:
+        return []
+
+
 def norm_registry_url(u):
     u = (u or '').strip().rstrip('/')
     if u and not u.startswith(('http://', 'https://')):
@@ -462,24 +521,9 @@ class App:
             return DEFAULT_HTTP_PORT
 
     def _probe_agent(self, bind_ip, port):
-        # Pure socket probing -- touches NO Tk variables, so it is safe to call
-        # from a worker thread. The agent binds to config agent.bindIp or the
-        # machine's first RFC1918 address (not necessarily loopback), so probe
-        # every plausible address (M-2 fix: 127.0.0.1-only missed real deploys).
-        addrs = []
-        if bind_ip:
-            addrs.append(bind_ip)
-        addrs.append('127.0.0.1')
-        try:
-            import socket
-            for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
-                ip = info[4][0]
-                if not ip.startswith('127.') and not ip.startswith('169.254.'):
-                    addrs.append(ip)
-                    break
-        except Exception:
-            pass
-        return any(port_open(a, port, timeout=1) for a in addrs)
+        # Pure socket probing -- touches NO Tk variables, safe from worker threads.
+        # Probes EVERY plausible local address in parallel (see probe_agent).
+        return probe_agent(bind_ip, port)[0]
 
     def agent_alive(self):
         # Main-thread convenience wrapper: reads the Tk port var, then probes.
@@ -510,8 +554,33 @@ class App:
                 cmd, creationflags=CREATE_NO_WINDOW,
                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             self.log('Agent 启动中（端口 %d）…' % self.agent_port())
+            p = self.agent_proc
+            self.root.after(2500, lambda: self._agent_spawn_check(p))
         except Exception as e:
             messagebox.showerror('启动失败', str(e))
+
+    def _agent_spawn_check(self, p):
+        # The Agent can die milliseconds after Popen (e.g. port conflict with an
+        # orphaned instance). Without this check the button looks dead: the only
+        # feedback was a status-bar line and the label flipped back on next tick.
+        # Now: verify liveness, and on death surface the engine log's FATAL line.
+        if p is not self.agent_proc:
+            return  # superseded by a newer start/stop
+        if p.poll() is None:
+            self.log('Agent 就绪（端口 %d）' % self.agent_port())
+            return
+        detail = ''
+        for line in reversed(agent_log_tail(STATE_DIR, 40)):
+            if 'FATAL' in line or '[ERROR]' in line:
+                detail = line.split('] ', 1)[-1].strip()
+                break
+        msg = 'Agent 启动后立即退出（exit=%s）。' % p.poll()
+        if detail:
+            msg += '\n日志：%s' % detail
+        if '套接字地址' in detail or 'socket address' in detail.lower():
+            msg += '\n\n常见原因：端口已被另一个 Agent 实例占用。\n请先关闭旧 GUI 窗口，或结束旧的 powershell(Agent.ps1) 进程后重试。'
+        messagebox.showerror('Agent 启动失败', msg)
+        self.result('Agent 启动失败：%s' % (detail or '详见错误弹窗'))
 
     def stop_agent(self, quiet=False):
         p = self.agent_proc

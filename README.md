@@ -39,7 +39,9 @@
 | --- | --- |
 | `gui.py` | 设备端控制面板（tkinter 单文件 GUI，打包为单 EXE） |
 | `savedetect.py` | 存档目录/参数自动识别（启发式扫描 + 清单查名，纯标准库） |
-| `data/manifest.yaml` | Ludusavi 社区存档清单快照（MIT，随 EXE 打包；本机未装 Ludusavi 时查名兜底，更新=覆盖重打包） |
+| `manifest_updater.py` | 清单表自动更新：轻量查上游版本 → 有更新才下载 → 真实解析校验 → 原子替换 %APPDATA% 缓存（纯标准库，离线/失败静默沿用旧表） |
+| `data/manifest.yaml` | Ludusavi 社区存档清单快照（MIT，随 EXE 打包；本机未装 Ludusavi 时查名兜底） |
+| `data/manifest.meta.json` | 随包快照出处元数据（上游提交/日期/sha256；自动更新的对照基线） |
 | `data/manifest-LICENSE.txt` | 上游 MIT 许可与来源署名 |
 | `registry.py` | NAS 中心注册表服务（部署到 NAS） |
 | `lib/Common.ps1` | 共享助手 |

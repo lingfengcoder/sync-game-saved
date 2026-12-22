@@ -22,6 +22,7 @@ gui.py - GameSaveP2PSync 设备端控制面板（tkinter，单文件 GUI）。
 import hashlib
 import json
 import os
+import manifest_updater
 import savedetect
 import shutil
 import socket
@@ -249,6 +250,9 @@ class App:
         self.refresh_self_row()
         self.tick_agent_status()
         self.tick_peers()
+        self.refresh_manifest_label()
+        # 启动即自动查清单表更新（24h 节流；worker 线程联网，失败静默沿用旧表）
+        self.root.after(2500, lambda: self._check_manifest(False))
 
         # 随 GUI 自动启动 agent（注册中心已配置时）
         if self.cfg['ui'].get('autoStartAgent') and norm_registry_url(self.cfg['registry']['url']):
@@ -323,6 +327,13 @@ class App:
         self.dry_btn = ttk.Button(r2, text='预演(DryRun)', command=lambda: self.run_sync(True))
         self.dry_btn.pack(fill='x', pady=2)
         ttk.Button(r2, text='查看日志', command=self.show_log).pack(fill='x', pady=2)
+        ttk.Separator(r2).pack(fill='x', pady=6)
+        self.manifest_var = tk.StringVar(value='清单表：—')
+        ttk.Label(r2, textvariable=self.manifest_var, foreground=D_FG_DIM,
+                  wraplength=104, justify='left').pack(fill='x', pady=(0, 2))
+        self.manifest_btn = ttk.Button(r2, text='检查表更新',
+                                       command=lambda: self._check_manifest(True))
+        self.manifest_btn.pack(fill='x', pady=2)
 
         # ---- 设备状态 ----
         f4 = ttk.LabelFrame(self.root, text=' 设备状态（来自注册中心；在线=直接探测对方 /ping 成功） ')
@@ -618,7 +629,8 @@ class App:
 
         def worker():
             try:
-                cands, partial = savedetect.detect()
+                cands, partial = savedetect.detect(
+                    manifest_cache_path=self._manifest_cache_paths()[0])
                 err = None
             except Exception as e:
                 cands, partial, err = [], False, e
@@ -709,6 +721,79 @@ class App:
         bar.pack(fill='x', padx=10, pady=(0, 8))
         ttk.Button(bar, text='选用', command=chosen).pack(side='right')
         ttk.Button(bar, text='关闭', command=pk.destroy).pack(side='right', padx=6)
+
+    # ---------------------------------------------------- 清单表更新 ----
+    def _manifest_cache_paths(self):
+        return manifest_updater.default_cache_paths(APP_DIR)
+
+    def refresh_manifest_label(self):
+        """描述当前生效的清单表来源（纯本地判断，不联网）。"""
+        try:
+            cache, meta_p = self._manifest_cache_paths()
+            d = savedetect.default_ludusavi_dir()
+            if d and os.path.isfile(os.path.join(d, 'manifest.yaml')):
+                self.manifest_var.set('清单表：Ludusavi 本机（随其自动更新）')
+            elif os.path.isfile(cache):
+                m = manifest_updater.load_meta(meta_p)
+                day = (m.get('fetched_at_utc') or '')[:10] or '日期未知'
+                self.manifest_var.set('清单表：已更新缓存（%s 拉取）' % day)
+            else:
+                bm = manifest_updater.read_bundled_meta()
+                day = (bm.get('upstream_commit_date_utc') or '')[:10]
+                self.manifest_var.set('清单表：随包快照%s' % ('（上游 %s）' % day if day else ''))
+        except Exception:
+            pass
+
+    def _check_manifest(self, manual):
+        """manual=True 按钮立即检查（忽略 24h 节流）；False 启动自动（受节流）。
+
+        联网一律在 worker 线程；任何失败静默沿用当前表，不影响识别/同步。"""
+        if getattr(self, '_manifest_checking', False):
+            return
+        self._manifest_checking = True
+        try:
+            self.manifest_btn.configure(state='disabled', text='检查中…')
+        except Exception:
+            pass
+        self.manifest_var.set('清单表：正在检查更新…')
+        cache, meta_p = self._manifest_cache_paths()
+
+        def worker():
+            try:
+                res = manifest_updater.refresh(cache, meta_p, force=manual)
+                err = None
+            except Exception as e:
+                res, err = {'status': 'error'}, e
+            self.root.after(0, lambda: self._check_manifest_done(res, err, manual))
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _check_manifest_done(self, res, err, manual):
+        self._manifest_checking = False
+        try:
+            self.manifest_btn.configure(state='normal', text='检查表更新')
+        except Exception:
+            pass
+        st = res.get('status')
+        latest = res.get('latest') or {}
+        if st == 'updated':
+            self.log('游戏清单表已自动更新：上游 %s，%d 条目，来源 %s'
+                     % (latest.get('date') or '?', res.get('entries') or 0,
+                        res.get('source') or '?'))
+        elif st == 'up-to-date':
+            if manual:
+                self.log('游戏清单表已是最新（上游最近提交 %s）' % (latest.get('date') or '?'))
+        elif st == 'throttled':
+            pass  # 24h 内自动路径已查过，静默
+        elif st == 'offline':
+            if manual:
+                self.log('连不上更新源（离线/被墙），继续沿用当前清单表')
+        elif st in ('download-failed', 'verify-failed'):
+            self.log('游戏清单表更新失败（%s），继续沿用当前表：%s'
+                     % (st, res.get('error') or ''))
+        elif manual or err is not None:
+            self.log('游戏清单表检查异常：%r' % (err or res.get('error')))
+        self.refresh_manifest_label()
 
     def _apply_game(self, key, game):
         games = [g for g in self.cfg.get('games', []) if g['key'] != key]

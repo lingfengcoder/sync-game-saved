@@ -1,0 +1,12 @@
+{
+ "schema": 1,
+ "kind": "bundled-snapshot",
+ "upstream_repo": "mtkennerly/ludusavi-manifest",
+ "upstream_path": "data/manifest.yaml",
+ "upstream_commit": "ab7befb852ec310858f77f82ac914e3b6f769ca6",
+ "upstream_commit_date_utc": "2026-12-21T23:59:19Z",
+ "content_sha256": "70006db1c2e2328eec5a9eb8627fde15280c10a0939c80bcc0dbc584bb37a2da",
+ "content_bytes": 17878125,
+ "license": "MIT (c) 2020 Matthew T. Kennerly",
+ "note": "上游 data/manifest.yaml 的整文件拷贝；许可与来源详见 manifest-LICENSE.txt。manifest_updater.py 以本文件的 upstream_commit_date_utc 作为『随包表已多新』的基线。"
+}

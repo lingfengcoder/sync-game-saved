@@ -368,7 +368,7 @@ def key_from(name):
 
 # ------------------------------------------------------------ orchestrator --
 def detect(roots=None, budget=150000, max_depth=6, use_ludusavi=True,
-           manifest_path=None, ludusavi_dir=None):
+           manifest_path=None, ludusavi_dir=None, manifest_cache_path=None):
     """返回 (candidates, partial)。candidates 按 score 降序；每项为 dict：
     savePath/kind/score/gameName/steamId/version/processName/exePath/key/anchor。
     """
@@ -392,7 +392,11 @@ def detect(roots=None, budget=150000, max_depth=6, use_ludusavi=True,
         d = ludusavi_dir or default_ludusavi_dir()
         mp = os.path.join(d, 'manifest.yaml') if d else ''
         if not (mp and os.path.isfile(mp)):
-            mp = bundled_manifest_path()  # 随包快照兜底：没装 Ludusavi 也能查名
+            # 自动刷新出的缓存优先于随包快照（manifest_updater.py 产物）
+            if manifest_cache_path and os.path.isfile(manifest_cache_path):
+                mp = manifest_cache_path
+            else:
+                mp = bundled_manifest_path()  # 随包快照兜底：没装 Ludusavi 也能查名
     if mp and os.path.isfile(mp):
         try:
             _enrich(cands, scan_manifest(mp))

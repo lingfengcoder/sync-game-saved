@@ -3,13 +3,18 @@ GameSaveP2PSync 随包数据：data/manifest.yaml
 
 来源：Ludusavi Manifest（社区维护的 PC 游戏存档位置清单）
       https://github.com/mtkennerly/ludusavi-manifest
-快照日期：2026-12-22（取自本机 Ludusavi 当前 manifest.yaml，
-      sha256 4412451bfbdff314a6c2ff42c510ff39bb6e74c304697b994e7219c936b92ebe）
+快照日期：2026-12-22（取自上游 mtkennerly/ludusavi-manifest@master 的
+      data/manifest.yaml，提交 ab7befb852ec310858f77f82ac914e3b6f769ca6
+      （2026-12-21T23:59:19Z），内容 sha256
+      70006db1c2e2328eec5a9eb8627fde15280c10a0939c80bcc0dbc584bb37a2da）
 原始数据主要来源：PCGamingWiki（https://www.pcgamingwiki.com/wiki/Home）
 
 用途：GameSaveP2PSync 的存档自动识别（savedetect.py）在找不到本机
 Ludusavi 清单时，用本快照做游戏名 / Steam ID 的查表匹配（只读、仅展示用）。
-更新方式：用更新的 manifest.yaml 覆盖本文件并重新打包即可。
+更新方式：程序启动时自动轻量查上游版本、有更新才下载并校验后写入
+      %APPDATA% 缓存（manifest_updater.py），也可在界面手动检查；或用更新的
+      manifest.yaml 覆盖本文件并重新打包。随包快照对应的上游提交见
+      manifest.meta.json。
 
 ----- 以下为上游 LICENSE 原文（MIT） -----
 

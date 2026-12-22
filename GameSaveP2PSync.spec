@@ -5,7 +5,7 @@ a = Analysis(
     ['gui.py'],
     pathex=[],
     binaries=[],
-    datas=[('sync.ps1', 'engine'), ('lib/Common.ps1', 'engine/lib'), ('lib/Agent.ps1', 'engine/lib'), ('registry.py', 'engine'), ('setup-firewall.ps1', 'engine'), ('data/manifest.yaml', 'data'), ('data/manifest-LICENSE.txt', 'data')],
+    datas=[('sync.ps1', 'engine'), ('lib/Common.ps1', 'engine/lib'), ('lib/Agent.ps1', 'engine/lib'), ('registry.py', 'engine'), ('setup-firewall.ps1', 'engine'), ('data/manifest.yaml', 'data'), ('data/manifest-LICENSE.txt', 'data'), ('data/manifest.meta.json', 'data')],
     hiddenimports=[],
     hookspath=[],
     hooksconfig={},

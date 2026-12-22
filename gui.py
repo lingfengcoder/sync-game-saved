@@ -735,8 +735,8 @@ class App:
                 pass
             return
         if not cands:
-            msg = ('未识别到存档目录%s：已扫描 Ludusavi 配置的目录与「文档/Saved Games」，'
-                   '未找到疑似存档目录。可手动填写或点浏览。'
+            msg = ('未识别到存档目录%s：已扫描 Ludusavi 配置的目录、「文档/Saved Games」与'
+                   '内置清单表的存档路径模式，未找到疑似存档目录。可手动填写或点浏览。'
                    % ('（扫描未达预算即停）' if partial else ''))
             self.log(msg)
             self.result(msg)

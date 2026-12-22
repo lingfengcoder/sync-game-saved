@@ -25,3 +25,7 @@ test/exe-game/
 # attack-test runtime artifacts
 test/devAtk/
 test/fake-evil-peer.py
+
+# incremental build dirs (dist-fix/ = build output, build-fix/ = workpath)
+build-fix/
+dist-fix/

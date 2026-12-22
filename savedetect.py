@@ -11,6 +11,8 @@
      因此查名能力不依赖 Ludusavi 是否安装。
   3. Ludusavi config.yaml：backup.path / roots 作为扫描根。
   4. %USERPROFILE%/Documents/Saved Games（常见系统存档点）。
+  5. 清单表 files: 路径模式展开探测（表驱动发现，不依赖 Ludusavi 安装；
+     <base>/<storeUserId> 等无法解析的占位符模式暂跳过）。
 
 元数据推断：
   version         路径中的 vNN 词元（如「影之刃零 v38 解压即玩版」→ v38）；
@@ -19,6 +21,7 @@
 
 本模块不触碰 Tk；GUI 应在线程里调用 detect()，再把结果交回主线程。
 """
+import glob
 import json
 import os
 import re
@@ -366,6 +369,82 @@ def key_from(name):
     return k
 
 
+# ------------------------------------------------------- table discovery ----
+# 清单 files: 节里可在 Windows 上展开的占位符（Ludusavi 新格式语义）。
+# <base>/<storeUserId>/<root>/<xdg*> 本机无法解析，含它们的模式暂跳过。
+_TABLE_PLACEHOLDERS = (
+    ('<home>', lambda: os.path.expanduser('~')),
+    ('<winDocuments>', lambda: os.path.join(os.environ.get('USERPROFILE', ''), 'Documents')),
+    ('<winAppData>', lambda: os.environ.get('APPDATA', '')),
+    ('<winLocalAppData>', lambda: os.environ.get('LOCALAPPDATA', '')),
+    ('<winProgramData>', lambda: os.environ.get('PROGRAMDATA', '')),
+)
+_FILE_PAT_RE = re.compile(r'^ {4}"([^"]+)"\s*:\s*$')
+
+
+def manifest_file_candidates(path, max_bytes=64 * 1024 * 1024):
+    """流式解析清单 files: 节 → 按路径模式直接探测存档目录（表驱动发现）。
+
+    返回与 _scan_roots 同形状的候选列表（kind='manifest'、score=80），每款游戏
+    只保留第一个命中的目录；展开 %env% 与上表五个 Windows 占位符，展开后仍含
+    <> 的模式跳过。纯只读、不触碰 Tk。
+    """
+    out, added_dirs = [], set()
+    done_games = set()
+    name, in_files = None, False
+    try:
+        with open(path, 'r', encoding='utf-8', errors='replace') as f:
+            read = 0
+            for line in f:
+                read += len(line)
+                if read > max_bytes:
+                    break
+                if line[:1] not in (' ', '\\t', '-') and line.rstrip().endswith(':'):
+                    name = line.rstrip()[:-1].strip().strip('"') or None
+                    in_files = False
+                    continue
+                if name is None or name in done_games:
+                    continue
+                stripped = line.strip()
+                if line.startswith('  ') and not line.startswith('   ') and stripped.endswith(':'):
+                    in_files = (stripped == 'files:')
+                    continue
+                if not in_files:
+                    continue
+                m = _FILE_PAT_RE.match(line)
+                if not m:
+                    continue
+                pat = m.group(1)
+                if '/' not in pat:
+                    continue
+                exp = os.path.expandvars(pat)
+                for ph, fn in _TABLE_PLACEHOLDERS:
+                    if ph in exp:
+                        exp = exp.replace(ph, fn())
+                if '<' in exp or not os.path.isabs(exp):
+                    continue
+                if '*' in exp or '?' in exp:
+                    matches = glob.glob(exp)
+                else:
+                    matches = [exp] if os.path.exists(exp) else []
+                for mt in matches:
+                    d = mt if os.path.isdir(mt) else os.path.dirname(mt)
+                    d = os.path.normpath(d)
+                    if not d or d in added_dirs:
+                        continue
+                    added_dirs.add(d)
+                    done_games.add(name)
+                    out.append({
+                        'savePath': d, 'kind': 'manifest', 'score': 80, 'anchor': d,
+                        'gameName': name, 'steamId': '', 'version': '',
+                        'processName': '', 'exePath': '', 'key': '',
+                    })
+                    break
+    except OSError:
+        pass
+    return out
+
+
 # ------------------------------------------------------------ orchestrator --
 def detect(roots=None, budget=150000, max_depth=6, use_ludusavi=True,
            manifest_path=None, ludusavi_dir=None, manifest_cache_path=None):
@@ -382,10 +461,6 @@ def detect(roots=None, budget=150000, max_depth=6, use_ludusavi=True,
     if doc and os.path.isdir(doc) and doc not in rl:
         rl.append(doc)
     rl = [r for r in rl if r and os.path.isdir(r)]
-    if not rl:
-        return [], False
-
-    cands, partial = _scan_roots(rl, budget, max_depth)
 
     mp = manifest_path
     if mp is None and use_ludusavi:
@@ -397,9 +472,24 @@ def detect(roots=None, budget=150000, max_depth=6, use_ludusavi=True,
                 mp = manifest_cache_path
             else:
                 mp = bundled_manifest_path()  # 随包快照兜底：没装 Ludusavi 也能查名
+
+    cands, partial = _scan_roots(rl, budget, max_depth) if rl else ([], False)
+
     if mp and os.path.isfile(mp):
         try:
             _enrich(cands, scan_manifest(mp))
+        except Exception:
+            pass
+        # 表驱动发现：清单 files: 的路径模式直接探测存档目录，不依赖
+        # Ludusavi 安装与文件系统扫描根（2026-12-22 按用户要求加入）。
+        try:
+            added = {os.path.realpath(c['savePath']).lower() for c in cands}
+            for tc in manifest_file_candidates(mp):
+                rp = os.path.realpath(tc['savePath']).lower()
+                if rp in added:
+                    continue
+                added.add(rp)
+                cands.append(tc)
         except Exception:
             pass
 

@@ -382,16 +382,56 @@ _TABLE_PLACEHOLDERS = (
 _FILE_PAT_RE = re.compile(r'^ {4}"([^"]+)"\s*:\s*$')
 
 
+def _try_emit_table(pat, tags, name, out, added_dirs):
+    """单条清单模式：save 标签且目录存在才产出候选，返回所选目录或 None。
+
+    tags 非空且不含 save（如 config）→ 不是存档目录，跳过（2026-12-22 用户
+    反馈：此前把 Config/settings/players 等 config 目录混进了候选）；无 tags
+    的模式按旧约定视作 save。命中目录会登记进 added_dirs 防跨游戏重复。
+    """
+    if not pat or not name or '/' not in pat:
+        return None
+    if tags and 'save' not in tags:
+        return None
+    exp = os.path.expandvars(pat)
+    for ph, fn in _TABLE_PLACEHOLDERS:
+        if ph in exp:
+            exp = exp.replace(ph, fn())
+    if '<' in exp or not os.path.isabs(exp):
+        return None
+    if '*' in exp or '?' in exp:
+        matches = glob.glob(exp)
+    else:
+        matches = [exp] if os.path.exists(exp) else []
+    for mt in matches:
+        d = mt if os.path.isdir(mt) else os.path.dirname(mt)
+        d = os.path.normpath(d)
+        if not d or d in added_dirs:
+            continue
+        added_dirs.add(d)
+        out.append({
+            'savePath': d, 'kind': 'manifest', 'score': 80, 'anchor': d,
+            'gameName': name, 'steamId': '', 'version': '',
+            'processName': '', 'exePath': '', 'key': '',
+        })
+        return d
+    return None
+
+
 def manifest_file_candidates(path, max_bytes=64 * 1024 * 1024):
     """流式解析清单 files: 节 → 按路径模式直接探测存档目录（表驱动发现）。
 
+    只展开 tags 含 save（或无 tags）的模式；config 标签的目录不是存档目录。
     返回与 _scan_roots 同形状的候选列表（kind='manifest'、score=80），每款游戏
-    只保留第一个命中的目录；展开 %env% 与上表五个 Windows 占位符，展开后仍含
-    <> 的模式跳过。纯只读、不触碰 Tk。
+    只保留第一个命中的目录。纯只读、不触碰 Tk。
     """
     out, added_dirs = [], set()
     done_games = set()
-    name, in_files = None, False
+    name = None
+    in_files = False
+    pend_pat = pend_name = None
+    pend_tags = set()
+    in_tags = False
     try:
         with open(path, 'r', encoding='utf-8', errors='replace') as f:
             read = 0
@@ -399,47 +439,43 @@ def manifest_file_candidates(path, max_bytes=64 * 1024 * 1024):
                 read += len(line)
                 if read > max_bytes:
                     break
-                if line[:1] not in (' ', '\\t', '-') and line.rstrip().endswith(':'):
+                top = line[:1] not in (' ', '\\t', '-') and line.rstrip().endswith(':')
+                sec = (not top and line.startswith('  ') and not line.startswith('   ')
+                       and line.strip().endswith(':'))
+                m = _FILE_PAT_RE.match(line)
+                if top or sec or m:
+                    d = _try_emit_table(pend_pat, pend_tags, pend_name, out, added_dirs)
+                    if d:
+                        done_games.add(pend_name)
+                    pend_pat = pend_name = None
+                    pend_tags = set()
+                    in_tags = False
+                if top:
                     name = line.rstrip()[:-1].strip().strip('"') or None
                     in_files = False
                     continue
                 if name is None or name in done_games:
                     continue
-                stripped = line.strip()
-                if line.startswith('  ') and not line.startswith('   ') and stripped.endswith(':'):
-                    in_files = (stripped == 'files:')
+                if sec:
+                    in_files = (line.strip() == 'files:')
                     continue
                 if not in_files:
                     continue
-                m = _FILE_PAT_RE.match(line)
-                if not m:
+                if m:
+                    pend_pat, pend_name, pend_tags = m.group(1), name, set()
+                    in_tags = False
                     continue
-                pat = m.group(1)
-                if '/' not in pat:
+                if pend_pat is None:
                     continue
-                exp = os.path.expandvars(pat)
-                for ph, fn in _TABLE_PLACEHOLDERS:
-                    if ph in exp:
-                        exp = exp.replace(ph, fn())
-                if '<' in exp or not os.path.isabs(exp):
-                    continue
-                if '*' in exp or '?' in exp:
-                    matches = glob.glob(exp)
-                else:
-                    matches = [exp] if os.path.exists(exp) else []
-                for mt in matches:
-                    d = mt if os.path.isdir(mt) else os.path.dirname(mt)
-                    d = os.path.normpath(d)
-                    if not d or d in added_dirs:
-                        continue
-                    added_dirs.add(d)
-                    done_games.add(name)
-                    out.append({
-                        'savePath': d, 'kind': 'manifest', 'score': 80, 'anchor': d,
-                        'gameName': name, 'steamId': '', 'version': '',
-                        'processName': '', 'exePath': '', 'key': '',
-                    })
-                    break
+                if in_tags and line.startswith('        - '):
+                    pend_tags.add(line.strip().lstrip('- ').strip().lower())
+                elif line.startswith('      tags:'):
+                    in_tags = True
+                elif line.startswith('      '):
+                    in_tags = False
+            d = _try_emit_table(pend_pat, pend_tags, pend_name, out, added_dirs)
+            if d:
+                done_games.add(pend_name)
     except OSError:
         pass
     return out

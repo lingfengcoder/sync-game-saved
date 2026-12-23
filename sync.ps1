@@ -30,8 +30,14 @@ param(
 $ErrorActionPreference = 'Stop'
 
 $scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
-if (-not $StateDir)   { $StateDir   = Join-Path $scriptDir 'state' }
-if (-not $ConfigPath) { $ConfigPath = Join-Path $scriptDir 'config.json' }
+# 数据根默认与 gui.py 一致（2026-12-23）：env GSS_DATA_DIR -> D:\GameSaveP2PSyncData -> %APPDATA% 兜底。
+if (-not $StateDir -or -not $ConfigPath) {
+    $gssData = $env:GSS_DATA_DIR
+    if (-not $gssData -and (Test-Path 'D:\')) { $gssData = 'D:\GameSaveP2PSyncData' }
+    if (-not $gssData) { $gssData = Join-Path $env:APPDATA 'GameSaveP2PSync' }
+    if (-not $StateDir)   { $StateDir   = Join-Path $gssData 'state' }
+    if (-not $ConfigPath) { $ConfigPath = Join-Path $gssData 'config.json' }
+}
 
 . (Join-Path $scriptDir 'lib\Common.ps1')
 
@@ -286,6 +292,7 @@ $tmpDir = Join-Path $StateDir 'tmp'
 New-Item -ItemType Directory -Force -Path $tmpDir | Out-Null
 
 $stats = @{}
+$zipped = @{}
 foreach ($a in $actions) {
     # C-1 hardening: never write outside the save root, no matter what a peer's
     # manifest claims (path traversal / rooted paths / drive letters / ADS rejected).
@@ -322,12 +329,13 @@ foreach ($a in $actions) {
         New-Item -ItemType Directory -Force -Path $targetDir | Out-Null
 
         if (Test-Path -LiteralPath $target -PathType Leaf) {
-            # user requirement: back up the old local file before overwriting
-            $bakRel = Join-Path $StateDir ('backups\{0}\{1}\{2}' -f $ts, $a.gameKey, $a.rel.Replace('/', '\'))
-            New-Item -ItemType Directory -Force -Path (Split-Path -Parent $bakRel) | Out-Null
-            Move-Item -LiteralPath $target -Destination $bakRel -Force
+            # 用户口径（2026-12-23）：备份=存档整目录打 zip、文件名带日期；每游戏每轮只 zip 一次（覆盖前快照）。
+            if (-not $zipped.ContainsKey($a.gameKey)) {
+                $zip = Backup-GssSaveRoot -Root ([string]$a.savePath) -StateDir $StateDir -Tag $a.gameKey
+                $zipped[$a.gameKey] = $true
+                Write-GssLog -StateDir $StateDir -Message ("BACKUP pre-pull '{0}' -> '{1}'" -f $a.gameKey, $zip)
+            }
             $stats[$statKey].backedUp++
-            Write-GssLog -StateDir $StateDir -Message ("BACKUP old local '{0}\{1}' -> backups\{2}\{3}" -f $a.gameKey, $a.rel, $ts, $a.rel)
         }
 
         Move-Item -LiteralPath $tmpFile -Destination $target -Force

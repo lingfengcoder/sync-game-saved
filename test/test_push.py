@@ -108,21 +108,25 @@ def main():
         check(open(os.path.join(dirB, 'saves', 'a.sav'), 'rb').read() == body1,
               'new file landed in B root')
 
-        # 2) overwrite -> receiver backs up OLD bytes before replacing
+        # 2) overwrite -> receiver zips the WHOLE save root (date-named) before replacing
         body2 = b'SAVE-ONE-v2'
         st, _ = post(pB_port, '/put?key=zzzpush&path=saves/a.sav', body2, token, sha(body2))
         check(st == 200, 'put overwrite 200')
         check(open(os.path.join(dirB, 'saves', 'a.sav'), 'rb').read() == body2,
               'overwrite content = new bytes')
-        baks = []
+        import zipfile as _zf
         bakroot = os.path.join(sB, 'backups')
-        if os.path.isdir(bakroot):
-            for ts in os.listdir(bakroot):
-                p = os.path.join(bakroot, ts, 'zzzpush', 'saves', 'a.sav')
-                if os.path.isfile(p):
-                    baks.append(p)
-        check(len(baks) == 1 and open(baks[0], 'rb').read() == body1,
-              'pre-overwrite backup holds OLD bytes')
+        zips = [f for f in (os.listdir(bakroot) if os.path.isdir(bakroot) else [])
+                if f.endswith('.zip')]
+        ok_zip = False
+        for f in zips:
+            with _zf.ZipFile(os.path.join(bakroot, f)) as z:
+                names = [n.replace('\\', '/') for n in z.namelist()]
+                if 'saves/a.sav' in names and z.read('saves/a.sav') == body1:
+                    ok_zip = True
+        check(len(zips) == 1 and ok_zip and
+              all('_' in f and f.rsplit('_', 1)[-1].endswith('.zip') for f in zips),
+              'pre-overwrite zip backup holds OLD bytes, date-named (%d zip(s))' % len(zips))
 
         # 3) gates: token, traversal, unknown key, sha mismatch
         st, _ = post(pB_port, '/put?key=zzzpush&path=saves/b.sav', b'X')

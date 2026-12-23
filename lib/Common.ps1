@@ -275,3 +275,22 @@ function Resolve-GssBindIp {
     if ($first) { return $first.IPAddress }
     return '127.0.0.1'
 }
+
+# 用户自定义备份（2026-12-23）：把存档整目录打成 zip，文件名带日期：
+# <StateDir>/backups/<tag净化>_<yyyyMMdd-HHmmss>.zip；覆盖发生前调用，zip 恒为覆盖前整目录快照。
+function Backup-GssSaveRoot {
+    param([Parameter(Mandatory=$true)][string]$Root,
+          [Parameter(Mandatory=$true)][string]$StateDir,
+          [string]$Tag = 'save')
+    if (-not (Test-Path -LiteralPath $Root -PathType Container)) { return  }
+    $bakDir = Join-Path $StateDir 'backups'
+    New-Item -ItemType Directory -Force -Path $bakDir | Out-Null
+    $safeTag = ($Tag -replace '[^A-Za-z0-9._-]', '_')
+    $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
+    $zip = Join-Path $bakDir ('{0}_{1}.zip' -f $safeTag, $stamp)
+    $n = 0
+    while (Test-Path -LiteralPath $zip) { $n++; $zip = Join-Path $bakDir ('{0}_{1}-{2}.zip' -f $safeTag, $stamp, $n) }
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    [System.IO.Compression.ZipFile]::CreateFromDirectory($Root, $zip)
+    return $zip
+}

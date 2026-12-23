@@ -63,8 +63,16 @@ ENGINE_BUNDLE = [
 
 # ---------------------------------------------------------------- paths ------
 def appdata_dir():
-    base = os.environ.get('APPDATA') or os.path.join(os.path.expanduser('~'), '.config')
-    d = os.path.join(base, APP_NAME)
+    # 数据根（config/state/backups）：用户要求（2026-12-23）数据与配置不放 C 盘。
+    # 优先级：环境变量 GSS_DATA_DIR -> D:\GameSaveP2PSyncData（存在 D: 盘时）-> %APPDATA% 兜底。
+    env = os.environ.get('GSS_DATA_DIR')
+    if env:
+        d = env
+    elif os.path.exists('D:\\'):
+        d = 'D:\\GameSaveP2PSyncData'
+    else:
+        base = os.environ.get('APPDATA') or os.path.join(os.path.expanduser('~'), '.config')
+        d = os.path.join(base, APP_NAME)
     os.makedirs(d, exist_ok=True)
     return d
 
@@ -88,7 +96,7 @@ def resolve_engine_root():
     if not IS_FROZEN:
         root = os.path.dirname(os.path.abspath(__file__))
     else:
-        root = os.path.join(os.environ.get('LOCALAPPDATA', APP_DIR), APP_NAME, 'engine')
+        root = os.path.join(APP_DIR, 'engine')
         os.makedirs(root, exist_ok=True)
         src_root = getattr(sys, '_MEIPASS', '')
         for rel in ENGINE_BUNDLE:

@@ -254,12 +254,9 @@ function Serve-GssHttpRequest {
         [System.IO.File]::WriteAllBytes($tmp, $body)
         $backedUp = $false
         if (Test-Path -LiteralPath $full -PathType Leaf) {
-            $tsPut = Get-Date -Format 'yyyyMMdd-HHmmss'
-            $bakRel = Join-Path $StateDir ('backups\{0}\{1}\{2}' -f $tsPut, $key, $rel.Replace('/', '\'))
-            New-Item -ItemType Directory -Force -Path (Split-Path -Parent $bakRel) | Out-Null
-            Move-Item -LiteralPath $full -Destination $bakRel -Force
-            $backedUp = $true
-            Write-GssLog -StateDir $StateDir -Message ("BACKUP pre-put '{0}\{1}' -> backups\{2}\{3}" -f $key, $rel, $tsPut, $rel)
+            $zip = Backup-GssSaveRoot -Root ([string]$game.savePath) -StateDir $StateDir -Tag $key
+            $backedUp = [bool]$zip
+            Write-GssLog -StateDir $StateDir -Message ("BACKUP pre-put '{0}' overwrite '{1}' -> '{2}'" -f $key, $rel, $zip)
         }
         Move-Item -LiteralPath $tmp -Destination $full -Force
         if ($hdrs.ContainsKey('x-gss-mtime')) {

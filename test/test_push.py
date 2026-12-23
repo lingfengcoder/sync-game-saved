@@ -146,6 +146,10 @@ def main():
               'sha-mismatch left disk untouched')
         check(not os.path.exists(os.path.join(dirB, 'saves', 'b.sav')),
               'sha-mismatch wrote nothing')
+        blog = os.path.join(sB, 'logs', 'sync-%s.log' % time.strftime('%Y%m%d'))
+        btxt = open(blog, encoding='utf-8', errors='replace').read() if os.path.isfile(blog) else ''
+        check('PUT received:' in btxt and '-> ' in btxt, 'receiver log shows PUT received + dest path')
+        check('unknown game key' in btxt, 'receiver log shows unknown-key rejection')
 
         # 4) e2e: real sync round pushes local-only c.sav from A to B
         ov = os.path.join(tmp, 'ov.json')
@@ -172,6 +176,9 @@ def main():
         logtxt = open(logf, encoding='utf-8', errors='replace').read() if os.path.isfile(logf) else ''
         check('PUSHED' in logtxt, 'e2e log has PUSHED line')
         check('pushed=1' in logtxt, 'round-finished reports pushed=1')
+        prline = [l for l in logtxt.splitlines() if 'PEER-RESULT' in l]
+        check(len(prline) == 1 and ': OK ' in prline[0] and 'pushed=1' in prline[0],
+              'e2e log has one PEER-RESULT OK line with pushed=1 (got %r)' % (prline[:1],))
     finally:
         for p in (pA, pB):
             if p and p.poll() is None:

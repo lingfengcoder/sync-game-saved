@@ -183,6 +183,11 @@ $summary.peersSeen = @($peers | ForEach-Object { [PSCustomObject]@{ deviceId = $
 # 6. fetch peer manifests (collect reachable peers only; token-gated)
 # ==========================================================================================
 $peerManifests = @()   # @{ peer; remote }
+# 2026-12-23: per-peer round result -> PEER-RESULT OK/NOT-OK breakdown in log.
+$peerResult = @{}
+foreach ($peer in $peers) {
+    $peerResult[$peer.deviceId] = @{ name = [string]$peer.deviceName; ok = $false; reason = ''; pulled = 0; pushed = 0 }
+}
 foreach ($peer in $peers) {
     try {
         $resp = Invoke-GssHttpGet -PeerHost $peer.host -Port $peer.httpPort -Target '/manifest' -Token $token -TimeoutSec 15
@@ -192,22 +197,27 @@ foreach ($peer in $peers) {
                 $hint = '（令牌不一致：核对两台 registry 令牌完全相同、单行无空白/URL）'
             }
             Add-GssError -Summary $summary -LogDir $StateDir -Msg ("peer {0}: manifest HTTP {1}{2}" -f $peer.deviceName, $resp.code, $hint)
+            $peerResult[$peer.deviceId].reason = ('manifest HTTP {0}' -f $resp.code)
             continue
         }
         $remote = [System.Text.Encoding]::UTF8.GetString($resp.body) | ConvertFrom-Json
         if ([int]$remote.protocol -ne 1) {
             Add-GssError -Summary $summary -LogDir $StateDir -Msg ("peer {0}: unsupported protocol {1}" -f $peer.deviceName, $remote.protocol)
+            $peerResult[$peer.deviceId].reason = ('unsupported protocol {0}' -f $remote.protocol)
             continue
         }
         # m-4 hardening: the manifest must come from the device the registry says owns it
         if ([string]$remote.deviceId -and [string]$remote.deviceId -ne $peer.deviceId) {
             Add-GssError -Summary $summary -LogDir $StateDir -Msg ("peer {0}: manifest deviceId mismatch ({1} != {2}); ignored" -f $peer.deviceName, $remote.deviceId, $peer.deviceId)
+            $peerResult[$peer.deviceId].reason = ('deviceId mismatch (live {0} != registry {1})' -f $remote.deviceId, $peer.deviceId)
             continue
         }
+        $peerResult[$peer.deviceId].ok = $true
         $peerManifests += [PSCustomObject]@{ peer = $peer; remote = $remote }
         Write-GssLog -StateDir $StateDir -Message ("peer {0} ({1}) manifest OK: games={2}" -f $peer.deviceName, $peer.host, @($remote.games).Count)
     } catch {
         Add-GssError -Summary $summary -LogDir $StateDir -Msg ("peer {0} unreachable: {1}" -f $peer.deviceName, $_.Exception.Message)
+        $peerResult[$peer.deviceId].reason = ('unreachable: ' + $_.Exception.Message)
     }
 }
 
@@ -311,11 +321,15 @@ foreach ($a in $actions) {
         $fresp = Invoke-GssHttpGet -PeerHost $a.winner.host -Port $a.winner.httpPort -Target ("/file?key={0}&path={1}" -f $a.gameKey, $encRel) -Token $token -TimeoutSec 60
         if ($fresp.code -ne 200) {
             Add-GssError -Summary $summary -LogDir $StateDir -Msg ("pull failed {0} from {1}: HTTP {2}" -f $a.rel, $a.winner.deviceName, $fresp.code)
+            $pr = $peerResult[$a.winner.deviceId]
+            if (-not $pr.reason) { $pr.reason = ('pull failed {0}: HTTP {1}' -f $a.rel, $fresp.code) }
             continue
         }
         $gotSha = Get-GssSha256OfBytes -Bytes $fresp.body
         if ($gotSha -ne $a.winner.sha256) {
             Add-GssError -Summary $summary -LogDir $StateDir -Msg ("SHA-256 mismatch pulling '{0}' from {1}; local untouched" -f $a.rel, $a.winner.deviceName)
+            $pr = $peerResult[$a.winner.deviceId]
+            if (-not $pr.reason) { $pr.reason = ('sha mismatch pulling {0}' -f $a.rel) }
             continue
         }
         [System.IO.File]::WriteAllBytes($tmpFile, $fresp.body)
@@ -344,10 +358,13 @@ foreach ($a in $actions) {
             Write-GssLog -StateDir $StateDir -Message ("could not preserve mtime for '{0}': {1}" -f $a.rel, $_.Exception.Message) -Level 'WARN'
         }
         $stats[$statKey].pulled++
+        $peerResult[$a.winner.deviceId].pulled++
         Write-GssLog -StateDir $StateDir -Message ("PULLED " + $desc + " sha=" + $a.winner.sha256.Substring(0, 12))
     }
     catch {
         Add-GssError -Summary $summary -LogDir $StateDir -Msg ("pull error {0} from {1}: {2}" -f $a.rel, $a.winner.deviceName, $_.Exception.Message)
+        $pr = $peerResult[$a.winner.deviceId]
+        if (-not $pr.reason) { $pr.reason = ('pull error {0}: {1}' -f $a.rel, $_.Exception.Message) }
     }
     finally {
         if (Test-Path -LiteralPath $tmpFile) { Remove-Item -LiteralPath $tmpFile -Force -ErrorAction SilentlyContinue }
@@ -408,12 +425,17 @@ foreach ($pa in $pushActions) {
         $respSha = [System.Text.Encoding]::UTF8.GetString($presp.body).Trim()
         if ($presp.code -eq 200 -and $respSha -eq $pa.sha256) {
             $totalPushed++
+            $peerResult[$pa.peer.deviceId].pushed++
             Write-GssLog -StateDir $StateDir -Message ("PUSHED " + $desc + " sha=" + $pa.sha256.Substring(0, 12))
         } else {
             Add-GssError -Summary $summary -LogDir $StateDir -Msg ("push failed {0} -> {1}: HTTP {2} (peer agent may predate /put)" -f $pa.rel, $pa.peer.deviceName, $presp.code)
+            $pr = $peerResult[$pa.peer.deviceId]
+            if (-not $pr.reason) { $pr.reason = ('push failed {0}: HTTP {1}' -f $pa.rel, $presp.code) }
         }
     } catch {
         Add-GssError -Summary $summary -LogDir $StateDir -Msg ("push error {0} -> {1}: {2}" -f $pa.rel, $pa.peer.deviceName, $_.Exception.Message)
+        $pr = $peerResult[$pa.peer.deviceId]
+        if (-not $pr.reason) { $pr.reason = ('push error {0}: {1}' -f $pa.rel, $_.Exception.Message) }
     }
 }
 $summary.pushed = $totalPushed
@@ -458,7 +480,20 @@ if (-not $DryRun -and (Test-Path -LiteralPath $bakRoot)) {
 # ==========================================================================================
 $totalPulled = 0; $totalBackedUp = 0
 foreach ($k in $stats.Keys) { $totalPulled += $stats[$k].pulled; $totalBackedUp += $stats[$k].backedUp }
-Write-GssLog -StateDir $StateDir -Message ("round finished: peers={0} actions={1} pulled={2} backedUp={3} pushed={4} errors={5} dryRun={6}" -f $peers.Count, $actions.Count, $totalPulled, $totalBackedUp, $totalPushed, $summary.errors.Count, [bool]$DryRun)
+# 2026-12-23: per-peer OK/NOT-OK breakdown (user requirement: log must show which
+# peers synced ok and which did not, with the reason).
+$okCount = 0
+foreach ($p in $peers) {
+    $r = $peerResult[$p.deviceId]
+    $id8 = $p.deviceId.Substring(0, [Math]::Min(8, $p.deviceId.Length))
+    if ($r.ok -and -not $r.reason) {
+        $okCount++
+        Write-GssLog -StateDir $StateDir -Message ("PEER-RESULT {0} ({1}): OK pulled={2} pushed={3}" -f $r.name, $id8, $r.pulled, $r.pushed)
+    } else {
+        Write-GssLog -StateDir $StateDir -Message ("PEER-RESULT {0} ({1}): NOT-OK {2}" -f $r.name, $id8, $r.reason) -Level 'WARN'
+    }
+}
+Write-GssLog -StateDir $StateDir -Message ("round finished: peers={0} peersOk={1} actions={2} pulled={3} backedUp={4} pushed={5} errors={6} dryRun={7}" -f $peers.Count, $okCount, $actions.Count, $totalPulled, $totalBackedUp, $totalPushed, $summary.errors.Count, [bool]$DryRun)
 
 }
 finally {

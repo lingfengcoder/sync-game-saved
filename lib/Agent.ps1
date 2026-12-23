@@ -230,6 +230,7 @@ function Serve-GssHttpRequest {
         }
         if (-not $game) {
             Send-GssHttpResponse $stream 404 'text/plain' ([System.Text.Encoding]::UTF8.GetBytes('unknown game key'))
+            Write-GssLog -StateDir $StateDir -Message ("put rejected: unknown game key: {0}" -f $key) -Level 'WARN'
             return
         }
         $rootFull = [System.IO.Path]::GetFullPath([string]$game.savePath)
@@ -267,7 +268,7 @@ function Serve-GssHttpRequest {
                 Write-GssLog -StateDir $StateDir -Message ("put: could not preserve mtime for '{0}': {1}" -f $rel, $_.Exception.Message) -Level 'WARN'
             }
         }
-        Write-GssLog -StateDir $StateDir -Message ("PUT received: {0} :: {1} ({2} bytes) backedUp={3} sha={4}" -f $key, $rel, $clen, $backedUp, $gotSha.Substring(0, 12))
+        Write-GssLog -StateDir $StateDir -Message ("PUT received: {0} :: {1} ({2} bytes) backedUp={3} sha={4} -> {5}" -f $key, $rel, $clen, $backedUp, $gotSha.Substring(0, 12), $full)
         Send-GssHttpResponse $stream 200 'text/plain' ([System.Text.Encoding]::UTF8.GetBytes($gotSha))
         return
     }

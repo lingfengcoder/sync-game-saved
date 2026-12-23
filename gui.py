@@ -362,6 +362,7 @@ class App:
         ttk.Button(r2, text='启动 Agent', command=self.start_agent).pack(side='left', padx=4)
         ttk.Button(r2, text='停止 Agent', command=self.stop_agent_full).pack(side='left', padx=4)
         self.autostart_var = tk.BooleanVar(value=bool(self.cfg['ui'].get('autoStartAgent', True)))
+        ttk.Button(r2, text='日志窗口', command=self._open_log_window).pack(side='left', padx=4)
         ttk.Checkbutton(r2, text='随 GUI 启动', variable=self.autostart_var).pack(side='left', padx=8)
 
         # ---- 同步游戏 ----
@@ -445,13 +446,69 @@ class App:
         self.token_entry.configure(show='' if self.show_token.get() else '*')
 
     def log(self, text):
+        """双写：状态栏（单行速览）+ 日志面板历史（追加、可滚动、上限 2000 行）+ 日志窗口（若开着）。
+        旧版只写状态栏 → 面板从无历史、用户"看不到日志"（2026-12-23 修）。"""
         self.status_var.set(text)
+        if not hasattr(self, '_log_buf'):
+            self._log_buf = []
+            self._log_win = None
+        line = '%s %s' % (datetime.now().strftime('%H:%M:%S'), text)
+        self._log_buf.append(line)
+        if len(self._log_buf) > 2000:
+            del self._log_buf[:-2000]
+        box = self.result_box
+        at_end = box.yview()[1] >= 0.99
+        box.configure(state='normal')
+        box.insert('end', line + '\n')
+        if at_end:
+            box.see('end')
+        box.configure(state='disabled')
+        self._log_window_push(line, at_end)
 
     def result(self, text):
-        self.result_box.configure(state='normal')
-        self.result_box.delete('1.0', 'end')
-        self.result_box.insert('1.0', text)
-        self.result_box.configure(state='disabled')
+        self.log(text)
+
+    def _log_window_push(self, line, at_end):
+        w = getattr(self, '_log_win', None)
+        if w is None or not w.winfo_exists():
+            return
+        txt = self._log_win_txt
+        txt.configure(state='normal')
+        txt.insert('end', line + '\n')
+        if at_end:
+            txt.see('end')
+        txt.configure(state='disabled')
+
+    def _open_log_window(self):
+        w = getattr(self, '_log_win', None)
+        if w is not None and w.winfo_exists():
+            w.lift()
+            return
+        w = self._log_win = tk.Toplevel(self.root)
+        w.title('同步日志（可缩放 / 可滚动）')
+        w.geometry('980x560')
+        w.configure(bg=D_BG)
+        bar = ttk.Frame(w)
+        bar.pack(side='bottom', fill='x')
+        ttk.Button(bar, text='复制全部', command=self._log_copy).pack(side='left', padx=6, pady=4)
+        ttk.Label(bar, text='上限 2000 行；新日志自动滚底，向上翻时不抢滚动').pack(side='left', padx=8)
+        ttk.Button(bar, text='关闭', command=w.destroy).pack(side='right', padx=6, pady=4)
+        txt = self._log_win_txt = tk.Text(w, wrap='char', state='disabled',
+                                          bg=D_BG2, fg=D_FG, insertbackground=D_FG,
+                                          relief='flat', padx=6, pady=4)
+        sb = ttk.Scrollbar(w, command=txt.yview)
+        txt.configure(yscrollcommand=sb.set)
+        sb.pack(side='right', fill='y')
+        txt.pack(fill='both', expand=True, padx=(6, 0), pady=4)
+        txt.configure(state='normal')
+        txt.insert('1.0', '\n'.join(self._log_buf))
+        txt.configure(state='disabled')
+        txt.see('end')
+
+    def _log_copy(self):
+        self.root.clipboard_clear()
+        self.root.clipboard_append('\n'.join(self._log_buf))
+        self.log('日志已全部复制到剪贴板（%d 行）' % len(self._log_buf))
 
     # ----------------------------------------------------------- config -----
     def save_cfg(self):
@@ -600,8 +657,12 @@ class App:
     def port_owner_pid(port):
         """监听 port 的进程 PID（netstat -ano 解析）；找不到或失败返回 None。"""
         try:
-            out = subprocess.run(['netstat', '-ano'], capture_output=True,
-                                 text=True, timeout=10).stdout
+            r = subprocess.run(['netstat', '-ano'], capture_output=True,
+                               text=True, timeout=10)
+            out = r.stdout
+            if isinstance(out, bytes):
+                out = out.decode('mbcs', 'replace')
+            out = out or ''  # 个别环境 stdout 回 None（2026-12-23 机器2 崩 NoneType.splitlines）
         except Exception:
             return None
         want = str(port)

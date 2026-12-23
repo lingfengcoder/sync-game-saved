@@ -152,6 +152,22 @@ def main():
                               {'temp', 'default', 'leveldb'}, '2388880')])
     check(not fc8[0]['gameName'], '结构段不得命中游戏名，实际=%r' % fc8[0]['gameName'])
 
+    print('[8] guess_game_dir 剥惯例层得游戏目录')
+    import tempfile as _tf
+    import shutil as _sh
+    _root = _tf.mkdtemp()
+    _tree = os.path.join(_root, 'g', 'YZR', 'PBZ', 'ProjectPBZ', 'Saved', 'SaveGames')
+    os.makedirs(_tree)
+    try:
+        g1, s1 = savedetect.guess_game_dir(_tree)
+        check(g1 == os.path.join(_root, 'g', 'YZR', 'PBZ'),
+              'PBZ 例应得 PBZ 根，got %r' % g1)
+    finally:
+        _sh.rmtree(_root, ignore_errors=True)
+    g2, _ = savedetect.guess_game_dir(
+        os.path.join('C:', os.sep, 'Users', 'x', 'Documents', 'Call of Duty', 'players'))
+    check(g2 is None, '非惯例目录不应猜，got %r' % g2)
+
     if FAILURES:
         print('FAIL: %d 项未过' % len(FAILURES))
         sys.exit(1)

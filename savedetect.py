@@ -186,6 +186,32 @@ _NON_IDENTIFYING_SEGMENTS = {
 }
 
 
+# 2026-12-23 用户口径：设好存档目录 → 自动反推游戏目录（UE/unity 惯例后缀剥离）。
+SAVE_DIR_SUFFIXES = {'savegames', 'saved', 'saves', 'save', 'savedata'}
+
+
+def guess_game_dir(save_path):
+    """存档目录 → 游戏目录启发式：剥 Saved/SaveGames 等惯例层与 Project* 层。
+
+    例：…\\YZR\\PBZ\\ProjectPBZ\\Saved\\SaveGames → …\\YZR\\PBZ。
+    返回 (dir|None, source)；剥不出或目标不存在返回 (None, None)。
+    """
+    p = os.path.normpath(save_path)
+    base = p
+    while True:
+        name = os.path.basename(base).lower()
+        if name in SAVE_DIR_SUFFIXES:
+            base = os.path.dirname(base)
+            continue
+        if name.startswith('project') and len(name) > 7 and os.path.isdir(base):
+            base = os.path.dirname(base)
+            continue
+        break
+    if base != p and os.path.isdir(base):
+        return base, '目录规则'
+    return None, None
+
+
 def _enrich(cands, games):
     # 用户名/上级目录段不是游戏特征：C:\Users\Administrator\... 的每条路径都含
     # 'administrator'，会与 manifest 里含同名单段的模式（如 unity3d 路径）假匹配，

@@ -1,4 +1,4 @@
-﻿#!/usr/bin/env python3
+#!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
 gui.py - GameSaveP2PSync 设备端控制面板（tkinter，单文件 GUI）。
@@ -946,7 +946,7 @@ class App:
         top = tk.Toplevel(self.root)
         top.title(title)
         top.transient(self.root); top.grab_set()
-        top.geometry('520x350')
+        top.geometry('520x380')
         top.configure(bg=D_BG)
         frm = ttk.Frame(top)
         frm.pack(fill='both', expand=True, padx=12, pady=10)
@@ -974,6 +974,32 @@ class App:
         vtextra.grid(row=6, column=0, columnspan=3, sticky='we', pady=(0, 2))
         vtextra.insert('1.0', '\n'.join(self.cfg.get('scanRoots') or []))
 
+        # 2026-12-23 用户口径：设好存档路径 → 自动识别游戏目录并填进附加扫描根。
+        vgd_var = tk.StringVar(value='')
+
+        def _derive_game_dir():
+            p = vpath.get().strip()
+            if not p or not os.path.isdir(p):
+                vgd_var.set('')
+                return
+            gdir, src = savedetect.guess_game_dir(p)
+            if not gdir:
+                vgd_var.set('游戏目录：未识别（可手填附加扫描根）')
+                return
+            lines = [ln.strip() for ln in vtextra.get('1.0', 'end').splitlines() if ln.strip()]
+            if gdir not in lines:
+                lines.append(gdir)
+                vtextra.delete('1.0', 'end')
+                vtextra.insert('1.0', '\n'.join(lines))
+            vgd_var.set('游戏目录（%s）：%s —— 已填入附加扫描根' % (src, gdir))
+
+        def _derive_scheduled(*_a):
+            if getattr(self, '_gdir_after', None):
+                self.root.after_cancel(self._gdir_after)
+            self._gdir_after = self.root.after(700, _derive_game_dir)
+
+        vpath.trace_add('write', _derive_scheduled)
+
         def ok():
             key = vars_['key'].get().strip()
             path = vpath.get().strip()
@@ -996,10 +1022,12 @@ class App:
                 'enabled': bool(venabled.get()),
             }))
 
+        tk.Label(frm, textvariable=vgd_var, bg=D_BG, fg=D_FG_DIM).grid(
+            row=7, column=0, columnspan=3, sticky='w', pady=(6, 0))
         btn_detect = ttk.Button(frm, text='自动识别',
                                 command=lambda: self._auto_detect(vars_, vpath, top, btn_detect, vtextra))
-        btn_detect.grid(row=7, column=0, sticky='w', pady=8)
-        ttk.Button(frm, text='确定', command=ok).grid(row=7, column=1, sticky='e', pady=8)
+        btn_detect.grid(row=8, column=0, sticky='w', pady=8)
+        ttk.Button(frm, text='确定', command=ok).grid(row=8, column=1, sticky='e', pady=8)
         frm.columnconfigure(1, weight=1)
 
     def _auto_detect(self, vars_, vpath, top, btn, vtextra=None):

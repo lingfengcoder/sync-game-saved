@@ -430,6 +430,13 @@ class App:
         # side=bottom + before=f4：结果面板固定贴底、且在设备状态(f4)之前分配空间。
         # 否则 pack 按调用序分配，窗口高度不够时最后打包的 f5/状态栏会被裁掉（日志写进不可见面板的 bug）。
         f5.pack(side='bottom', fill='x', before=f4, **pad)
+        # 拖拽条：上下拖改日志面板行数，双击复位 8 行（2026-12-23 用户要"能放大缩小"）。
+        self._sash_y = None
+        sash = tk.Frame(self.root, height=5, bg=D_BG3, cursor='sb_v_resize', takefocus=0)
+        sash.pack(side='bottom', fill='x', before=f5)
+        sash.bind('<Button-1>', lambda e: setattr(self, '_sash_y', None))
+        sash.bind('<B1-Motion>', self._sash_drag)
+        sash.bind('<Double-Button-1>', lambda e: self.result_box.configure(height=8))
         self.result_box = tk.Text(f5, height=8, state='disabled', font=('Consolas', 9),
                                   bg=D_BG2, fg=D_FG, insertbackground=D_FG,
                                   relief='flat', padx=6, pady=4)
@@ -468,6 +475,14 @@ class App:
     def result(self, text):
         self.log(text)
 
+    def _sash_drag(self, ev):
+        if self._sash_y is None:
+            self._sash_y = ev.y_root
+            self._sash_h0 = int(self.result_box.cget('height'))
+            return
+        h = max(4, min(80, self._sash_h0 + (self._sash_y - ev.y_root) // 18))
+        self.result_box.configure(height=h)
+
     def _log_window_push(self, line, at_end):
         w = getattr(self, '_log_win', None)
         if w is None or not w.winfo_exists():
@@ -486,11 +501,15 @@ class App:
             return
         w = self._log_win = tk.Toplevel(self.root)
         w.title('同步日志（可缩放 / 可滚动）')
-        w.geometry('980x560')
+        sw = w.winfo_screenwidth()
+        sh = w.winfo_screenheight()
+        w.geometry('%dx%d' % (min(1480, int(sw * 0.85)), min(920, int(sh * 0.85))))
+        w.resizable(True, True)
         w.configure(bg=D_BG)
         bar = ttk.Frame(w)
         bar.pack(side='bottom', fill='x')
         ttk.Button(bar, text='复制全部', command=self._log_copy).pack(side='left', padx=6, pady=4)
+        ttk.Button(bar, text='最大化', command=lambda ww=w: ww.state('zoomed')).pack(side='left', padx=4)
         ttk.Label(bar, text='上限 2000 行；新日志自动滚底，向上翻时不抢滚动').pack(side='left', padx=8)
         ttk.Button(bar, text='关闭', command=w.destroy).pack(side='right', padx=6, pady=4)
         txt = self._log_win_txt = tk.Text(w, wrap='char', state='disabled',
@@ -1318,7 +1337,7 @@ def apply_dark_theme(root):
     style.map('TCombobox', fieldbackground=[('readonly', D_BG3)])
 
 
-BUILD_TAG = '2026-12-23 停止按钮加固版'
+BUILD_TAG = '2026-12-23 日志拖拽+大日志窗口版'
 
 
 def main():

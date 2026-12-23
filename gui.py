@@ -552,6 +552,37 @@ class App:
             txt.yview('scroll', 1, 'units')
         txt.configure(state='disabled')
 
+    def _tail_log_loop(self):
+        # 2026-12-23: mirror agent-event / WARN / ERROR lines from the state log file
+        # into the panel (self.log keeps newest-first). Makes the RECEIVING machine's
+        # GUI show what it received (PUT received / BACKUP / rejects) without opening
+        # the file. Polls every 2s; follows date rollover; never raises into Tk.
+        import glob
+        import time as _t
+        off = 0
+        cur = None
+        while not getattr(self, '_tail_stop', False):
+            try:
+                logs = sorted(glob.glob(os.path.join(STATE_DIR, 'logs', 'sync-*.log')))
+                latest = logs[-1] if logs else None
+                if latest and latest != cur:
+                    cur = latest
+                    off = 0
+                if latest:
+                    size = os.path.getsize(latest)
+                    if size > off:
+                        with open(latest, 'rb') as f:
+                            f.seek(off)
+                            chunk = f.read()
+                        off += len(chunk)
+                        for raw in chunk.decode('utf-8', errors='replace').split('\n'):
+                            raw = raw.rstrip('\r')
+                            if raw and _gss_tail_match(raw):
+                                self.log(raw)
+            except Exception:
+                pass
+            _t.sleep(2)
+
     def _open_log_window(self):
         w = getattr(self, '_log_win', None)
         if w is not None and w.winfo_exists():
@@ -1419,6 +1450,15 @@ def apply_dark_theme(root):
 BUILD_TAG = '2026-12-23 同步地址可选版(方案C)'
 
 
+def _gss_tail_match(line):
+    # 2026-12-23: which log-file lines get mirrored into the GUI panel: agent
+    # receive/serve events + every WARN/ERROR (peer NOT-OK, rejects, pull/push fails).
+    if '[WARN]' in line or '[ERROR]' in line:
+        return True
+    return any(k in line for k in ('PUT received', 'put rejected', 'BACKUP pre-put',
+                                   'served manifest', 'served file'))
+
+
 def main():
     root = tk.Tk()
     try:
@@ -1427,6 +1467,9 @@ def main():
         pass
     app = App(root)
     app.log('GUI 启动（%s）。日志面板若连这行都没有＝运行的不是本包。' % BUILD_TAG)
+    import threading as _th
+    _tail = _th.Thread(target=app._tail_log_loop, daemon=True)
+    _tail.start()
     root.mainloop()
 
 

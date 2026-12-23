@@ -241,6 +241,7 @@ function Serve-GssHttpRequest {
             Write-GssLog -StateDir $StateDir -Message ("put rejected: resolved outside root: {0}" -f $rel) -Level 'WARN'
             return
         }
+        $swPut = [System.Diagnostics.Stopwatch]::StartNew()
         $gotSha = Get-GssSha256OfBytes -Bytes $body
         $expSha = ''
         if ($hdrs.ContainsKey('x-gss-sha256')) { $expSha = ([string]$hdrs['x-gss-sha256']).ToLower() }
@@ -268,7 +269,7 @@ function Serve-GssHttpRequest {
                 Write-GssLog -StateDir $StateDir -Message ("put: could not preserve mtime for '{0}': {1}" -f $rel, $_.Exception.Message) -Level 'WARN'
             }
         }
-        Write-GssLog -StateDir $StateDir -Message ("PUT received: {0} :: {1} ({2} bytes) backedUp={3} sha={4} -> {5}" -f $key, $rel, $clen, $backedUp, $gotSha.Substring(0, 12), $full)
+        Write-GssLog -StateDir $StateDir -Message ("PUT received: {0} :: {1} ({2} bytes) backedUp={3} sha={4} -> {5} took={6}ms" -f $key, $rel, $clen, $backedUp, $gotSha.Substring(0, 12), $full, $swPut.ElapsedMilliseconds)
         Send-GssHttpResponse $stream 200 'text/plain' ([System.Text.Encoding]::UTF8.GetBytes($gotSha))
         return
     }

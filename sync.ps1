@@ -1,4 +1,4 @@
-# ============================================================================
+﻿# ============================================================================
 # sync.ps1 - one-shot decentralized save-sync round (GameSaveP2PSync).
 #
 # Modes:
@@ -184,7 +184,11 @@ foreach ($peer in $peers) {
     try {
         $resp = Invoke-GssHttpGet -PeerHost $peer.host -Port $peer.httpPort -Target '/manifest' -Token $token -TimeoutSec 15
         if ($resp.code -ne 200) {
-            Add-GssError -Summary $summary -LogDir $StateDir -Msg ("peer {0}: manifest HTTP {1}" -f $peer.deviceName, $resp.code)
+            $hint = ''
+            if ($resp.code -eq 403) {
+                $hint = '（令牌不一致：核对两台 registry 令牌完全相同、单行无空白/URL）'
+            }
+            Add-GssError -Summary $summary -LogDir $StateDir -Msg ("peer {0}: manifest HTTP {1}{2}" -f $peer.deviceName, $resp.code, $hint)
             continue
         }
         $remote = [System.Text.Encoding]::UTF8.GetString($resp.body) | ConvertFrom-Json

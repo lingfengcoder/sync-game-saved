@@ -1,4 +1,4 @@
-# ============================================================================
+﻿# ============================================================================
 # Agent.ps1 - resident per-device agent for GameSaveP2PSync (REGISTRY model).
 #   * Registers itself with the central registry (NAS) at startup, then
 #     re-registers every 60s (heartbeat refreshes lastSeen + current IP).
@@ -144,7 +144,12 @@ function Serve-GssHttpRequest {
         if ($hdrs.ContainsKey('x-gss-token')) { $got = $hdrs['x-gss-token'] }
         if ($got -cne $AgentToken) {
             Send-GssHttpResponse $stream 403 'text/plain' ([System.Text.Encoding]::UTF8.GetBytes('forbidden: bad or missing token'))
-            Write-GssLog -StateDir $StateDir -Message ("rejected {0}: bad/missing token" -f $path) -Level 'WARN'
+            # 拒绝时记录双方令牌指纹（sha8，不记原文），两台日志一比即知谁不一致。2026-12-23。
+            $sha = [System.Security.Cryptography.SHA256]::Create()
+            $fp = ([BitConverter]::ToString($sha.ComputeHash([System.Text.Encoding]::UTF8.GetBytes($AgentToken)))).Replace('-', '').Substring(0, 8).ToLower()
+            $gotfp = ''
+            if ($got) { $gotfp = ([BitConverter]::ToString($sha.ComputeHash([System.Text.Encoding]::UTF8.GetBytes($got)))).Replace('-', '').Substring(0, 8).ToLower() }
+            Write-GssLog -StateDir $StateDir -Message ("rejected {0}: bad/missing token (gate-sha8={1} got-sha8={2})" -f $path, $fp, $gotfp) -Level 'WARN'
             return
         }
     }

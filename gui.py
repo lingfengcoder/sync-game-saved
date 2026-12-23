@@ -461,8 +461,17 @@ class App:
             messagebox.showerror('端口无效', 'Agent 端口必须是 1-65535 的整数')
             return
         old = self.cfg
+        # 令牌防呆：粘贴板带进来的换行/URL/空格会让两台机器令牌对不上（403 且不报因）。
+        # 保存时清理并提示；2026-12-23。
+        raw_token = self.token_var.get()
+        clean_token = raw_token.replace('\r', '').replace('\n', '').strip()
+        if clean_token != raw_token or '://' in clean_token or ' ' in clean_token:
+            messagebox.showwarning(
+                '令牌格式已清理',
+                '令牌里检测到换行/空格/URL，已清理为：%r\n令牌只填口令本身，'
+                '且两台机器必须填同一个值。' % clean_token)
         self.cfg = {
-            'registry': {'url': url, 'token': self.token_var.get()},
+            'registry': {'url': url, 'token': clean_token},
             'agent': {'httpPort': port, 'bindIp': self.bind_var.get().strip()},
             'backup': old.get('backup', {'keepPerFile': 10}),
             'games': old.get('games', []),

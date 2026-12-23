@@ -1,4 +1,4 @@
-# ============================================================================
+﻿# ============================================================================
 # Common.ps1 - shared helpers for GameSaveP2PSync (LAN decentralized save sync)
 # Dot-source from Agent.ps1 / sync.ps1. Targets Windows PowerShell 5.1.
 # No external dependencies; no network calls except where noted.

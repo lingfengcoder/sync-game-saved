@@ -578,7 +578,9 @@ class App:
                         for raw in chunk.decode('utf-8', errors='replace').split('\n'):
                             raw = raw.rstrip('\r')
                             if raw and _gss_tail_match(raw):
-                                self.log(raw)
+                                # Tkinter 非线程安全：镜像线程不能直接碰控件，
+                                # 经 after 调回主线程（2026-12-23 面板卡死根因修复）。
+                                self.root.after(0, self.log, raw)
             except Exception:
                 pass
             _t.sleep(2)
@@ -778,8 +780,10 @@ class App:
             msg += '\n日志：%s' % detail
         if '套接字地址' in detail or 'socket address' in detail.lower():
             msg += '\n\n常见原因：端口已被另一个 Agent 实例占用。\n请先关闭旧 GUI 窗口，或结束旧的 powershell(Agent.ps1) 进程后重试。'
-        messagebox.showerror('Agent 启动失败', msg)
-        self.result('Agent 启动失败：%s' % (detail or '详见错误弹窗'))
+        # 2026-12-23：模态弹窗会阻塞主线程（无人值守确认时面板看似卡死）；
+        # 完整信息改写日志面板与结果区。
+        self.log('Agent 启动失败：%s' % msg.replace('\n', ' '))
+        self.result('Agent 启动失败：%s' % (detail or '详见日志面板'))
 
     @staticmethod
     def port_owner_pid(port):

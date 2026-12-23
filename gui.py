@@ -1299,27 +1299,35 @@ class App:
         self.log('同步中（%s）…' % ('预演 DryRun' if dry else '立即同步'))
 
         def work():
+            run_id = uuid.uuid4().hex
             cmd = ['powershell.exe', '-NoProfile', '-ExecutionPolicy', 'Bypass',
                    '-File', self.sync_ps1,
                    '-Mode', 'manual',
                    '-StateDir', STATE_DIR,
-                   '-ConfigPath', CONFIG_PATH]
+                   '-ConfigPath', CONFIG_PATH,
+                   '-RunId', run_id]
             if dry:
                 cmd.append('-DryRun')
             t0 = time.time()
             res_path = os.path.join(STATE_DIR, 'dryrun-last-result.json' if dry else 'last-result.json')
-            res_mtime0 = os.path.getmtime(res_path) if os.path.isfile(res_path) else None
+            res_mtime0 = None
             try:
+                # 2026-12-23：getmtime 的 OSError 不得让同步线程直接死（面板会永久“同步中”）。
+                if os.path.isfile(res_path):
+                    try:
+                        res_mtime0 = os.path.getmtime(res_path)
+                    except OSError:
+                        res_mtime0 = -1
                 r = subprocess.run(cmd, capture_output=True, timeout=900,
                                    creationflags=CREATE_NO_WINDOW)
                 tail = (r.stdout or b'').decode('utf-8', 'replace')[-400:]
                 el = time.time() - t0
-                self.root.after(0, lambda: self._sync_done(dry, r.returncode, tail, el, res_mtime0))
+                self.root.after(0, lambda: self._sync_done(dry, r.returncode, tail, el, res_mtime0, run_id))
             except Exception as e:
                 # 2026-12-23：e 在 except 块结束即被清除，闭包引用会 NameError；先落字符串。
                 msg = str(e)
                 el = time.time() - t0
-                self.root.after(0, lambda: self._sync_done(dry, -1, msg, el, res_mtime0))
+                self.root.after(0, lambda: self._sync_done(dry, -1, msg, el, res_mtime0, run_id))
 
         threading.Thread(target=work, daemon=True).start()
 
@@ -1344,11 +1352,16 @@ class App:
                 if not pid:
                     continue
                 try:
-                    subprocess.run(['taskkill', '/PID', str(pid), '/F'],
-                                   capture_output=True, timeout=10, creationflags=CREATE_NO_WINDOW)
-                    killed.append(pid)
-                except Exception:
-                    pass
+                    rk = subprocess.run(['taskkill', '/PID', str(pid), '/F'],
+                                        capture_output=True, timeout=10,
+                                        creationflags=CREATE_NO_WINDOW)
+                    if rk.returncode == 0:
+                        killed.append(pid)
+                    else:
+                        self.log('%s：结束 sync.ps1 子进程 PID %s 失败（rc=%s）' % (
+                            why, pid, rk.returncode))
+                except Exception as e:
+                    self.log('%s：结束 sync.ps1 子进程 PID %s 异常：%r' % (why, pid, e))
             if killed:
                 self.log('%s：结束 sync.ps1 子进程 %d 个：%s' % (why, len(killed), killed))
             return killed
@@ -1356,7 +1369,7 @@ class App:
             return []
 
     def _other_gui_pids(self):
-        """除本进程外其他 GameSaveP2PSync.exe 实例的 PID（多开保护用）。"""
+        """除本进程及 PyInstaller 引导父进程外，其他 GUI 实例的 PID（多开保护用）。"""
         try:
             ps = ("Get-CimInstance Win32_Process -Filter \"Name='GameSaveP2PSync.exe'\" | "
                   "Select-Object ProcessId | ConvertTo-Json -Compress")
@@ -1367,38 +1380,53 @@ class App:
                 return []
             if isinstance(rows, dict):
                 rows = [rows]
+            mine = {os.getpid(), os.getppid()}
             return [row['ProcessId'] for row in rows
-                    if row.get('ProcessId') and row['ProcessId'] != os.getpid()]
+                    if row.get('ProcessId') and row['ProcessId'] not in mine]
         except Exception:
             return []
 
     def cleanup_orphan_sync(self):
         """2026-12-23 启动扫波（用户口径）：先结束全部 sync.ps1 子进程（含旧实例遗留），
         再结束占用端口的残留 Agent，之后 autoStart 逻辑拉起新 Agent。"""
-        self.kill_sync_procs('启动扫波')
         try:
             others = self._other_gui_pids()
+            if others:
+                self.log('启动扫波：检测到另一 GUI 实例（PID %s），跳过清理（不杀它的 sync/Agent）' % (others,))
+                return
+            self.kill_sync_procs('启动扫波')
             port = self.agent_port()
             pid = self.port_owner_pid(port) or self._port_owner_pid_ps(port)
             if pid and pid != os.getpid():
-                if others:
-                    self.log('启动扫波：端口 %d 由另一 GUI 实例（PID %s）的 Agent 占用，保留不动' % (port, others))
-                else:
-                    subprocess.run(['taskkill', '/PID', str(pid), '/F'],
-                                   capture_output=True, timeout=10, creationflags=CREATE_NO_WINDOW)
+                rk = subprocess.run(['taskkill', '/PID', str(pid), '/F'],
+                                    capture_output=True, timeout=10, creationflags=CREATE_NO_WINDOW)
+                if rk.returncode == 0:
                     self.log('启动扫波：已结束端口 %d 残留 Agent PID %d' % (port, pid))
-        except Exception:
-            pass
+                else:
+                    self.log('启动扫波：结束端口 %d 残留 Agent PID %d 失败（rc=%s）' % (
+                        port, pid, rk.returncode))
+        except Exception as e:
+            self.log('启动扫波异常：%r' % (e,))
 
-    def _sync_done(self, dry, code, tail, elapsed=0.0, res_mtime0=None):
+    def _sync_done(self, dry, code, tail, elapsed=0.0, res_mtime0=None, run_id=None):
         self.sync_running = False
         self.sync_btn.configure(state='normal')
         self.dry_btn.configure(state='normal')
         text = []
         res_path = os.path.join(STATE_DIR, 'dryrun-last-result.json' if dry else 'last-result.json')
         # 2026-12-23：只认本轮写出的结果；锁忙早退/崩溃时旧文件不得冒充本轮（曾误报 pushed=69）。
-        fresh = (os.path.isfile(res_path)
-                 and (res_mtime0 is None or os.path.getmtime(res_path) != res_mtime0))
+        # 本轮带 run_id 时以结果文件里的 runId 为准（mtime 判不出“另一轮刚好同时写出”）。
+        fresh = False
+        if code == 0 and os.path.isfile(res_path):
+            try:
+                if run_id:
+                    with open(res_path, encoding='utf-8') as f0:
+                        fresh = (json.load(f0).get('runId') == run_id)
+                else:
+                    fresh = (res_mtime0 is not None and res_mtime0 != -1
+                             and os.path.getmtime(res_path) != res_mtime0)
+            except Exception:
+                fresh = False
         if code == 0 and fresh:
             try:
                 with open(res_path, encoding='utf-8') as f:
@@ -1508,7 +1536,11 @@ class App:
     # ------------------------------------------------------------- close -----
     def on_close(self):
         # 2026-12-23 用户口径：关 GUI 自动关 Agent 和 sync.ps1，不留残留、不弹确认。
-        self.kill_sync_procs('退出')
+        others = self._other_gui_pids()
+        if others:
+            self.log('退出：检测到另一 GUI 实例（PID %s），不清理共享 sync.ps1（避免打断它的同步）' % (others,))
+        else:
+            self.kill_sync_procs('退出')
         p = self.agent_proc
         self.agent_proc = None
         if p and p.poll() is None:
@@ -1519,14 +1551,17 @@ class App:
                 self.log('退出：停止本 GUI Agent 失败：%r' % (e,))
         port = self.agent_port()
         pid = self.port_owner_pid(port) or self._port_owner_pid_ps(port)
-        others = self._other_gui_pids()
         if pid and others:
             self.log('退出：端口 %d 由另一 GUI 实例（PID %s）的 Agent 占用，保留不动' % (port, others))
         elif pid:
             try:
                 r = subprocess.run(['taskkill', '/PID', str(pid), '/F'],
                                    capture_output=True, text=True, timeout=10)
-                self.log('退出：已结束端口 %d 占用进程 PID %d（rc=%s）' % (port, pid, r.returncode))
+                if r.returncode == 0:
+                    self.log('退出：已结束端口 %d 占用进程 PID %d' % (port, pid))
+                else:
+                    self.log('退出：结束端口 %d 占用进程 PID %d 失败（rc=%s）' % (
+                        port, pid, r.returncode))
             except Exception as e:
                 self.log('退出：结束端口占用进程异常：%r' % (e,))
         self.root.destroy()

@@ -25,7 +25,8 @@ param(
     [string]$ConfigPath = '',
     [switch]$DryRun,
     [string]$PeerOverrideJson = '',
-    [string]$PeerOverrideFile = ''
+    [string]$PeerOverrideFile = '',
+    [string]$RunId = ''
 )
 $ErrorActionPreference = 'Stop'
 $roundStart = Get-Date
@@ -44,6 +45,7 @@ $token = [string]$cfg.registry.token
 
 $summary = [PSCustomObject]@{
     ts        = (Get-Date).ToString('o')
+    runId     = $RunId
     mode      = $Mode
     dryRun    = [bool]$DryRun
     device    = $dev.deviceName

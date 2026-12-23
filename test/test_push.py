@@ -166,7 +166,8 @@ def main():
         r = subprocess.run(
             ['powershell.exe', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File',
              os.path.join(REPO, 'sync.ps1'), '-Mode', 'manual',
-             '-StateDir', sA, '-ConfigPath', cfgA, '-PeerOverrideFile', ov],
+             '-StateDir', sA, '-ConfigPath', cfgA, '-PeerOverrideFile', ov,
+             '-RunId', 'testrun-1'],
             capture_output=True, timeout=180)
         check(r.returncode == 0, 'sync round exit 0 (rc=%s)' % r.returncode)
         check(os.path.isfile(os.path.join(dirB, 'saves', 'c.sav')) and
@@ -181,6 +182,9 @@ def main():
         prline = [l for l in logtxt.splitlines() if 'PEER-RESULT' in l]
         check(len(prline) == 1 and ': OK ' in prline[0] and 'pushed=1' in prline[0],
               'e2e log has one PEER-RESULT OK line with pushed=1 (got %r)' % (prline[:1],))
+        with open(os.path.join(sA, 'last-result.json'), encoding='utf-8') as f:
+            _res = json.load(f)
+        check(_res.get('runId') == 'testrun-1', 'last-result carries the caller RunId')
     finally:
         for p in (pA, pB):
             if p and p.poll() is None:

@@ -357,10 +357,12 @@ class App:
         ttk.Label(r1, text='绑定IP(可空=自动)：').pack(side='left', padx=(10, 0))
         self.bind_var = tk.StringVar(value=self.cfg['agent'].get('bindIp') or '')
         ttk.Entry(r1, textvariable=self.bind_var, width=14).pack(side='left', padx=4)
-        ttk.Button(r1, text='启动 Agent', command=self.start_agent).pack(side='left', padx=4)
-        ttk.Button(r1, text='停止 Agent', command=self.stop_agent).pack(side='left', padx=4)
+        # 按钮单独一行：r1 内容超过窗口宽度时尾部控件会被裁掉看不见（2026-12-23 用户反馈"停止 Agent"不可见）
+        r2 = ttk.Frame(f2); r2.pack(fill='x', padx=6, pady=(0, 4))
+        ttk.Button(r2, text='启动 Agent', command=self.start_agent).pack(side='left', padx=4)
+        ttk.Button(r2, text='停止 Agent', command=self.stop_agent_full).pack(side='left', padx=4)
         self.autostart_var = tk.BooleanVar(value=bool(self.cfg['ui'].get('autoStartAgent', True)))
-        ttk.Checkbutton(r1, text='随 GUI 启动', variable=self.autostart_var).pack(side='left', padx=8)
+        ttk.Checkbutton(r2, text='随 GUI 启动', variable=self.autostart_var).pack(side='left', padx=8)
 
         # ---- 同步游戏 ----
         f3 = ttk.LabelFrame(self.root, text=' 同步的游戏（本地版本见"版本"列；版本门：两端版本一致才互相同步） ')
@@ -593,6 +595,57 @@ class App:
             msg += '\n\n常见原因：端口已被另一个 Agent 实例占用。\n请先关闭旧 GUI 窗口，或结束旧的 powershell(Agent.ps1) 进程后重试。'
         messagebox.showerror('Agent 启动失败', msg)
         self.result('Agent 启动失败：%s' % (detail or '详见错误弹窗'))
+
+    @staticmethod
+    def port_owner_pid(port):
+        """监听 port 的进程 PID（netstat -ano 解析）；找不到或失败返回 None。"""
+        try:
+            out = subprocess.run(['netstat', '-ano'], capture_output=True,
+                                 text=True, timeout=10).stdout
+        except Exception:
+            return None
+        want = str(port)
+        for line in out.splitlines():
+            parts = line.split()
+            if len(parts) >= 5 and parts[0].upper() == 'TCP' and parts[3].upper() == 'LISTENING':
+                if parts[1].rsplit(':', 1)[-1] == want:
+                    try:
+                        return int(parts[4])
+                    except ValueError:
+                        return None
+        return None
+
+    def stop_agent_full(self):
+        """停止 Agent 按钮：先停本 GUI 启动的 Agent；端口仍被外部进程占用时
+        （"外部/历史实例"孤儿场景）询问后结束该进程（2026-12-23 加）。"""
+        p = self.agent_proc
+        self.agent_proc = None
+        killed_own = False
+        if p and p.poll() is None:
+            try:
+                p.terminate()
+                killed_own = True
+                self.log('已停止本 GUI 启动的 Agent')
+            except Exception:
+                pass
+        port = self.agent_port()
+        pid = self.port_owner_pid(port)
+        if pid:
+            if messagebox.askyesno(
+                    '停止 Agent',
+                    '端口 %d 仍被进程 PID %d 占用（外部 Agent）。\n'
+                    '结束它之后，若改过配置需点「启动 Agent」按新配置重启。\n'
+                    '是否结束？' % (port, pid)):
+                try:
+                    subprocess.run(['taskkill', '/PID', str(pid), '/F'],
+                                   capture_output=True, timeout=10)
+                    self.log('已结束外部 Agent 进程 PID %d' % pid)
+                except Exception as e:
+                    self.log('结束外部 Agent 失败：%r' % (e,))
+            else:
+                self.log('保留外部 Agent（PID %d）' % pid)
+        elif killed_own:
+            self.log('端口 %d 已空闲' % port)
 
     def stop_agent(self, quiet=False):
         p = self.agent_proc

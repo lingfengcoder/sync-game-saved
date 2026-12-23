@@ -1439,6 +1439,13 @@ class App:
                     text.append('  [%s ← %s] 拉取 %s 个文件，备份 %s 个，推送 %s 个' % (
                         g.get('key', '?'), g.get('peer', '?'),
                         g.get('pulled', 0), g.get('backedUp', 0), g.get('pushed', 0)))
+                pfiles = s.get('pushedFiles') or []
+                if pfiles:
+                    text.append('  已推送文件 %d 个：' % len(pfiles))
+                    for pf in pfiles:
+                        text.append('   → %s  [%s] %s (%s 字节)' % (
+                            pf.get('peer', '?'), pf.get('gameKey', '?'),
+                            pf.get('rel', '?'), pf.get('size', 0)))
                 errs = s.get('errors') or []
                 if errs:
                     text.append('  错误 %d 条：' % len(errs))
@@ -1616,7 +1623,8 @@ def _gss_tail_match(line):
     if '[WARN]' in line or '[ERROR]' in line:
         return True
     return any(k in line for k in ('PUT received', 'put rejected', 'BACKUP pre-put',
-                                   'served manifest', 'served file'))
+                                   'served manifest', 'served file',
+                                   'PUSHED ', 'DRYRUN would push '))
 
 
 def main():

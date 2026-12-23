@@ -52,6 +52,7 @@ $summary = [PSCustomObject]@{
     peersSeen = @()
     games     = @()
     pushed    = 0
+    pushedFiles = @()
     errors    = @()
 }
 
@@ -432,6 +433,10 @@ foreach ($pa in $pushActions) {
             $sKey = '{0}|{1}' -f $pa.gameKey, $pa.peer.deviceName
             if (-not $stats.ContainsKey($sKey)) { $stats[$sKey] = @{ pulled = 0; backedUp = 0; pushed = 0 } }
             $stats[$sKey].pushed++
+            $summary.pushedFiles += [PSCustomObject]@{
+                gameKey = $pa.gameKey; rel = $pa.rel; peer = $pa.peer.deviceName
+                size = $pa.size; sha256 = $pa.sha256
+            }
             Write-GssLog -StateDir $StateDir -Message ("PUSHED " + $desc + " sha=" + $pa.sha256.Substring(0, 12))
         } else {
             Add-GssError -Summary $summary -LogDir $StateDir -Msg ("push failed {0} -> {1}: HTTP {2} (peer agent may predate /put)" -f $pa.rel, $pa.peer.deviceName, $presp.code)

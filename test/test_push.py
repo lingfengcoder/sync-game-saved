@@ -185,6 +185,9 @@ def main():
         with open(os.path.join(sA, 'last-result.json'), encoding='utf-8') as f:
             _res = json.load(f)
         check(_res.get('runId') == 'testrun-1', 'last-result carries the caller RunId')
+        _pf = _res.get('pushedFiles') or []
+        check(len(_pf) == 1 and _pf[0].get('rel') == 'saves/c.sav',
+              'last-result lists pushed file detail (got %r)' % (_pf[:1],))
     finally:
         for p in (pA, pB):
             if p and p.poll() is None:

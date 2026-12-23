@@ -551,6 +551,9 @@ def detect(roots=None, budget=150000, max_depth=8, use_ludusavi=True,
         exe = pick_exe(find_exes(c['anchor']), project_name(c))
         c['exePath'] = exe
         c['processName'] = os.path.splitext(os.path.basename(exe))[0] if exe else ''
-        c['key'] = key_from(c['processName'] or project_name(c))
+        # key 优先用清单游戏名（跨机一致）：exe 名（processName）随破解/重打包
+        # 版本变化（同一游戏一台是 PBZ、另一台是 8za_v2），若用 exe 名派生 key，
+        # 两台机器会自动识别出不同 key，同步对不上。2026-12-23。
+        c['key'] = key_from(c.get('gameName') or c['processName'] or project_name(c))
     cands.sort(key=lambda c: (-c['score'], c['savePath'].lower()))
     return cands, partial

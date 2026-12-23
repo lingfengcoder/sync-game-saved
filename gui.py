@@ -617,7 +617,8 @@ class App:
 
     def stop_agent_full(self):
         """停止 Agent 按钮：先停本 GUI 启动的 Agent；端口仍被外部进程占用时
-        （"外部/历史实例"孤儿场景）询问后结束该进程（2026-12-23 加）。"""
+        （"外部/历史实例"孤儿场景）询问后结束该进程（2026-12-23 加）。
+        每个分支都写日志，便于打包版无控制台时远程定位"点了没反应"。"""
         p = self.agent_proc
         self.agent_proc = None
         killed_own = False
@@ -626,26 +627,52 @@ class App:
                 p.terminate()
                 killed_own = True
                 self.log('已停止本 GUI 启动的 Agent')
-            except Exception:
-                pass
+            except Exception as e:
+                self.log('停止本 GUI Agent 失败：%r' % (e,))
         port = self.agent_port()
+        self.log('停止 Agent：探测端口 %d 的占用进程…' % port)
         pid = self.port_owner_pid(port)
+        if pid is None:
+            pid = self._port_owner_pid_ps(port)
+            if pid:
+                self.log('netstat 未命中，改用 Get-NetTCPConnection 得 PID %d' % pid)
         if pid:
+            self.log('端口 %d 被 PID %d 占用，弹窗请求确认…' % (port, pid))
             if messagebox.askyesno(
                     '停止 Agent',
                     '端口 %d 仍被进程 PID %d 占用（外部 Agent）。\n'
                     '结束它之后，若改过配置需点「启动 Agent」按新配置重启。\n'
                     '是否结束？' % (port, pid)):
                 try:
-                    subprocess.run(['taskkill', '/PID', str(pid), '/F'],
-                                   capture_output=True, timeout=10)
-                    self.log('已结束外部 Agent 进程 PID %d' % pid)
+                    r = subprocess.run(['taskkill', '/PID', str(pid), '/F'],
+                                       capture_output=True, text=True, timeout=10)
+                    if r.returncode == 0:
+                        self.log('已结束外部 Agent 进程 PID %d' % pid)
+                    else:
+                        self.log('taskkill 失败 rc=%s：%s'
+                                 % (r.returncode, ((r.stderr or '') + (r.stdout or '')).strip()[:200]))
                 except Exception as e:
-                    self.log('结束外部 Agent 失败：%r' % (e,))
+                    self.log('结束外部 Agent 异常：%r' % (e,))
             else:
                 self.log('保留外部 Agent（PID %d）' % pid)
         elif killed_own:
             self.log('端口 %d 已空闲' % port)
+        else:
+            self.log('端口 %d 当前无占用进程（Agent 未运行）' % port)
+
+    @staticmethod
+    def _port_owner_pid_ps(port):
+        """netstat 解析的兜底：Get-NetTCPConnection 查监听 PID。"""
+        try:
+            r = subprocess.run(
+                ['powershell', '-NoProfile', '-Command',
+                 "(Get-NetTCPConnection -LocalPort %d -State Listen "
+                 "-ErrorAction SilentlyContinue | Select-Object -First 1).OwningProcess" % int(port)],
+                capture_output=True, text=True, timeout=20)
+            v = (r.stdout or '').strip()
+            return int(v) if v.isdigit() else None
+        except Exception:
+            return None
 
     def stop_agent(self, quiet=False):
         p = self.agent_proc

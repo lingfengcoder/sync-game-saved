@@ -46,6 +46,7 @@ $summary = [PSCustomObject]@{
     device    = $dev.deviceName
     peersSeen = @()
     games     = @()
+    pushed    = 0
     errors    = @()
 }
 
@@ -358,6 +359,62 @@ foreach ($k in $stats.Keys) {
 }
 
 # ==========================================================================================
+# 8.5 push (v1, 2026-12-23): send locally-newer / locally-only files to reachable peers.
+#     The receiver's agent (/put) sha-verifies the body, backs up the existing file
+#     before overwriting, and keeps our mtime. Peer-newer files are skipped here
+#     (the pull path owns them); version gate + safe-rel checks mirror the pull path.
+# ==========================================================================================
+$pushActions = @()
+foreach ($lg in $localGames) {
+    foreach ($pm in $peerManifests) {
+        $rg = @($pm.remote.games | Where-Object { [string]$_.key -eq $lg.key }) | Select-Object -First 1
+        if (-not $rg) { continue }                              # peer lacks this game entirely
+        if ([string]$rg.version -ne $lg.version) { continue }   # version gate, same rule as pull
+        $peerByRel = @{}
+        foreach ($rf in @($rg.files)) { $peerByRel[[string]$rf.rel] = $rf }
+        foreach ($lf in @($lg.files)) {
+            $rel = [string]$lf.rel
+            if (-not (Test-GssSafeRel -RelPath $rel)) { continue }
+            $rf = $null
+            if ($peerByRel.ContainsKey($rel)) { $rf = $peerByRel[$rel] }
+            if ($rf -and [string]$rf.sha256 -eq [string]$lf.sha256) { continue }   # identical on both
+            if ($rf -and (ConvertFrom-GssUtc ([string]$rf.mtimeUtc)) -gt (ConvertFrom-GssUtc ([string]$lf.mtimeUtc))) { continue }  # peer newer: pull owns it
+            $pushActions += [PSCustomObject]@{
+                gameKey = $lg.key; savePath = $lg.savePath; rel = $rel
+                size = $lf.size; sha256 = [string]$lf.sha256; mtimeUtc = [string]$lf.mtimeUtc
+                peer = $pm.peer
+            }
+        }
+    }
+}
+$totalPushed = 0
+foreach ($pa in $pushActions) {
+    $desc = 'push {0} :: {1} -> {2} ({3} bytes)' -f $pa.gameKey, $pa.rel, $pa.peer.deviceName, $pa.size
+    if ($DryRun) {
+        Write-GssLog -StateDir $StateDir -Message ("DRYRUN would " + $desc)
+        continue
+    }
+    $srcFile = [System.IO.Path]::Combine($pa.savePath, $pa.rel.Replace('/', '\'))
+    try {
+        $bytes = [System.IO.File]::ReadAllBytes($srcFile)
+        $encRel = [System.Uri]::EscapeDataString($pa.rel)
+        $presp = Invoke-GssHttpPost -PeerHost $pa.peer.host -Port $pa.peer.httpPort `
+            -Target ("/put?key={0}&path={1}" -f $pa.gameKey, $encRel) -Body $bytes -Token $token `
+            -Sha256 $pa.sha256 -MtimeUtc $pa.mtimeUtc -TimeoutSec 120
+        $respSha = [System.Text.Encoding]::UTF8.GetString($presp.body).Trim()
+        if ($presp.code -eq 200 -and $respSha -eq $pa.sha256) {
+            $totalPushed++
+            Write-GssLog -StateDir $StateDir -Message ("PUSHED " + $desc + " sha=" + $pa.sha256.Substring(0, 12))
+        } else {
+            Add-GssError -Summary $summary -LogDir $StateDir -Msg ("push failed {0} -> {1}: HTTP {2} (peer agent may predate /put)" -f $pa.rel, $pa.peer.deviceName, $presp.code)
+        }
+    } catch {
+        Add-GssError -Summary $summary -LogDir $StateDir -Msg ("push error {0} -> {1}: {2}" -f $pa.rel, $pa.peer.deviceName, $_.Exception.Message)
+    }
+}
+$summary.pushed = $totalPushed
+
+# ==========================================================================================
 # 9. prune backups: keep the newest $keep timestamps per (game, rel) slot
 # ==========================================================================================
 $bakRoot = Join-Path $StateDir 'backups'
@@ -397,7 +454,7 @@ if (-not $DryRun -and (Test-Path -LiteralPath $bakRoot)) {
 # ==========================================================================================
 $totalPulled = 0; $totalBackedUp = 0
 foreach ($k in $stats.Keys) { $totalPulled += $stats[$k].pulled; $totalBackedUp += $stats[$k].backedUp }
-Write-GssLog -StateDir $StateDir -Message ("round finished: peers={0} actions={1} pulled={2} backedUp={3} errors={4} dryRun={5}" -f $peers.Count, $actions.Count, $totalPulled, $totalBackedUp, $summary.errors.Count, [bool]$DryRun)
+Write-GssLog -StateDir $StateDir -Message ("round finished: peers={0} actions={1} pulled={2} backedUp={3} pushed={4} errors={5} dryRun={6}" -f $peers.Count, $actions.Count, $totalPulled, $totalBackedUp, $totalPushed, $summary.errors.Count, [bool]$DryRun)
 
 }
 finally {

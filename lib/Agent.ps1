@@ -2,7 +2,10 @@
 # Agent.ps1 - resident per-device agent for GameSaveP2PSync (REGISTRY model).
 #   * Registers itself with the central registry (NAS) at startup, then
 #     re-registers every 60s (heartbeat refreshes lastSeen + current IP).
-#   * Read-only HTTP save server: /ping (open), /manifest, /file (token-gated).
+#   * HTTP save server: /ping (open), /manifest, /file, /put (token-gated).
+#     /put receives pushed save bytes (2026-12-23): sha-verified before write,
+#     existing file backed up to state\backups\<ts>\<key>\<rel> before overwrite,
+#     sender mtime kept, writes confined to the game's save root.
 #   * Only devices that registered with the registry are ever discovered and
 #     synced; the shared token (X-Gss-Token) gates /manifest and /file so an
 #     unauthorised client gets nothing even if it guesses the port.
@@ -65,8 +68,10 @@ function Register-GssAgent {
 function Send-GssHttpResponse {
     param($Stream, [int]$Code, [string]$ContentType, [byte[]]$Body)
     $statusText = 'OK'
+    if ($Code -eq 400) { $statusText = 'Bad Request' }
     if ($Code -eq 403) { $statusText = 'Forbidden' }
     if ($Code -eq 404) { $statusText = 'Not Found' }
+    if ($Code -eq 405) { $statusText = 'Method Not Allowed' }
     if ($Code -eq 500) { $statusText = 'Internal Server Error' }
     $head = "HTTP/1.1 $Code $statusText`r`nContent-Type: $ContentType`r`nContent-Length: $($Body.Length)`r`nConnection: close`r`n`r`n"
     $hb = [System.Text.Encoding]::ASCII.GetBytes($head)
@@ -111,19 +116,38 @@ function Serve-GssHttpRequest {
     $stream = $Client.GetStream()
     $stream.ReadTimeout = 5000
     $buf = New-Object byte[] 8192
-    $headStr = ''
+    # Accumulate RAW bytes until the header terminator CRLFCRLF; any body bytes
+    # stay binary until Content-Length is known (POST /put support, 2026-12-23).
+    $ms = New-Object System.IO.MemoryStream
+    $headBytes = $null
+    $bodyStart = 0
     while ($true) {
         $n = $stream.Read($buf, 0, $buf.Length)
         if ($n -le 0) { break }
-        $headStr += [System.Text.Encoding]::ASCII.GetString($buf, 0, $n)
-        if ($headStr.Contains("`r`n`r`n")) { break }
-        if ($headStr.Length -gt 65536) { break }
+        $ms.Write($buf, 0, $n)
+        $acc = $ms.ToArray()
+        for ($i = 0; $i -le $acc.Length - 4; $i++) {
+            if ($acc[$i] -eq 13 -and $acc[$i+1] -eq 10 -and $acc[$i+2] -eq 13 -and $acc[$i+3] -eq 10) {
+                $headBytes = $acc[0..($i + 3)]
+                $bodyStart = $i + 4
+                break
+            }
+        }
+        if ($headBytes) { break }
+        if ($ms.Length -gt 65536) { break }
     }
+    if (-not $headBytes) { return }
+    $headStr = [System.Text.Encoding]::ASCII.GetString($headBytes)
     $firstLine = ($headStr -split "`r`n")[0]
     if (-not $firstLine) { return }
     $parts = $firstLine.Split(' ')
-    if ($parts.Length -lt 2 -or $parts[0] -ne 'GET') {
+    if ($parts.Length -lt 2) {
         Send-GssHttpResponse $stream 404 'text/plain' ([System.Text.Encoding]::UTF8.GetBytes('bad request'))
+        return
+    }
+    $method = $parts[0]
+    if ($method -ne 'GET' -and $method -ne 'POST') {
+        Send-GssHttpResponse $stream 405 'text/plain' ([System.Text.Encoding]::UTF8.GetBytes('method not allowed'))
         return
     }
     $target = $parts[1]
@@ -155,6 +179,101 @@ function Serve-GssHttpRequest {
     }
 
     $cfg = Get-GssConfig -ConfigPath $ConfigPath   # live re-read per request
+
+    if ($method -eq 'POST') {
+        if ($path -ne '/put') {
+            Send-GssHttpResponse $stream 404 'text/plain' ([System.Text.Encoding]::UTF8.GetBytes('not found'))
+            return
+        }
+        # ---- /put: receive pushed save bytes (token-gated above). Receiver-side
+        # policy: sha-verify BEFORE touching disk; back up the existing file into
+        # state\backups\<ts>\<key>\<rel> before overwriting (user requirement);
+        # keep the sender's mtime; never write outside the game's save root.
+        $clen = 0
+        if ($hdrs.ContainsKey('content-length')) { [void][int]::TryParse($hdrs['content-length'], [ref]$clen) }
+        $maxPut = 536870912
+        if ($clen -le 0 -or $clen -gt $maxPut) {
+            Send-GssHttpResponse $stream 400 'text/plain' ([System.Text.Encoding]::UTF8.GetBytes('bad or oversized body'))
+            Write-GssLog -StateDir $StateDir -Message ("put rejected: content-length={0}" -f $clen) -Level 'WARN'
+            return
+        }
+        $body = New-Object byte[] $clen
+        # body bytes may already be buffered together with the headers (same TCP
+        # segment), so drain them from the accumulator before reading the stream.
+        $accAll = $ms.ToArray()
+        $leftN = $accAll.Length - $bodyStart
+        $gotN = 0
+        if ($leftN -gt 0) {
+            $take = [Math]::Min($leftN, $clen)
+            [Array]::Copy($accAll, $bodyStart, $body, 0, $take)
+            $gotN = $take
+        }
+        while ($gotN -lt $clen) {
+            $n = $stream.Read($body, $gotN, $clen - $gotN)
+            if ($n -le 0) { break }
+            $gotN += $n
+        }
+        if ($gotN -ne $clen) {
+            Send-GssHttpResponse $stream 400 'text/plain' ([System.Text.Encoding]::UTF8.GetBytes('short body'))
+            Write-GssLog -StateDir $StateDir -Message ("put rejected: short body {0}/{1}" -f $gotN, $clen) -Level 'WARN'
+            return
+        }
+        $key = [string]$q['key']; $rel = [string]$q['path']
+        if (-not (Test-GssSafeRel -RelPath $rel)) {
+            Send-GssHttpResponse $stream 404 'text/plain' ([System.Text.Encoding]::UTF8.GetBytes('traversal blocked'))
+            Write-GssLog -StateDir $StateDir -Message ("put rejected: unsafe rel: {0}" -f $rel) -Level 'WARN'
+            return
+        }
+        $game = $null
+        foreach ($g in $cfg.games) {
+            if ($g.enabled -ne $false -and [string]$g.key -eq $key) { $game = $g; break }
+        }
+        if (-not $game) {
+            Send-GssHttpResponse $stream 404 'text/plain' ([System.Text.Encoding]::UTF8.GetBytes('unknown game key'))
+            return
+        }
+        $rootFull = [System.IO.Path]::GetFullPath([string]$game.savePath)
+        if (-not $rootFull.EndsWith('\')) { $rootFull += '\' }
+        $full = [System.IO.Path]::GetFullPath([System.IO.Path]::Combine($rootFull, $rel.Replace('/', '\')))
+        if (-not $full.StartsWith($rootFull, [System.StringComparison]::OrdinalIgnoreCase)) {
+            Send-GssHttpResponse $stream 404 'text/plain' ([System.Text.Encoding]::UTF8.GetBytes('traversal blocked'))
+            Write-GssLog -StateDir $StateDir -Message ("put rejected: resolved outside root: {0}" -f $rel) -Level 'WARN'
+            return
+        }
+        $gotSha = Get-GssSha256OfBytes -Bytes $body
+        $expSha = ''
+        if ($hdrs.ContainsKey('x-gss-sha256')) { $expSha = ([string]$hdrs['x-gss-sha256']).ToLower() }
+        if ($expSha -and $expSha -ne $gotSha) {
+            Send-GssHttpResponse $stream 400 'text/plain' ([System.Text.Encoding]::UTF8.GetBytes('sha mismatch; not written'))
+            Write-GssLog -StateDir $StateDir -Message ("put rejected: sha mismatch {0} :: {1} (exp={2} got={3})" -f $key, $rel, $expSha, $gotSha) -Level 'WARN'
+            return
+        }
+        $dir = Split-Path -Parent $full
+        New-Item -ItemType Directory -Force -Path $dir | Out-Null
+        $tmp = $full + '.' + [guid]::NewGuid().ToString('N') + '.tmp'
+        [System.IO.File]::WriteAllBytes($tmp, $body)
+        $backedUp = $false
+        if (Test-Path -LiteralPath $full -PathType Leaf) {
+            $tsPut = Get-Date -Format 'yyyyMMdd-HHmmss'
+            $bakRel = Join-Path $StateDir ('backups\{0}\{1}\{2}' -f $tsPut, $key, $rel.Replace('/', '\'))
+            New-Item -ItemType Directory -Force -Path (Split-Path -Parent $bakRel) | Out-Null
+            Move-Item -LiteralPath $full -Destination $bakRel -Force
+            $backedUp = $true
+            Write-GssLog -StateDir $StateDir -Message ("BACKUP pre-put '{0}\{1}' -> backups\{2}\{3}" -f $key, $rel, $tsPut, $rel)
+        }
+        Move-Item -LiteralPath $tmp -Destination $full -Force
+        if ($hdrs.ContainsKey('x-gss-mtime')) {
+            try {
+                $mt = ConvertFrom-GssUtc ([string]$hdrs['x-gss-mtime'])
+                (Get-Item -LiteralPath $full).LastWriteTimeUtc = $mt
+            } catch {
+                Write-GssLog -StateDir $StateDir -Message ("put: could not preserve mtime for '{0}': {1}" -f $rel, $_.Exception.Message) -Level 'WARN'
+            }
+        }
+        Write-GssLog -StateDir $StateDir -Message ("PUT received: {0} :: {1} ({2} bytes) backedUp={3} sha={4}" -f $key, $rel, $clen, $backedUp, $gotSha.Substring(0, 12))
+        Send-GssHttpResponse $stream 200 'text/plain' ([System.Text.Encoding]::UTF8.GetBytes($gotSha))
+        return
+    }
 
     if ($path -eq '/manifest') {
         $games = @()

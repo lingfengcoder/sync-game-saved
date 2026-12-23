@@ -196,6 +196,62 @@ function Invoke-GssHttpGet {
     } finally { $tcp.Close() }
 }
 
+# ---- minimal HTTP POST client (push phase; token + sha/mtime headers) ------------
+# Same wire format as Invoke-GssHttpGet plus Content-Length and an optional body.
+# Returns @{ code; body(byte[]) }. Added 2026-12-23 for the /put push phase.
+function Invoke-GssHttpPost {
+    param(
+        [Parameter(Mandatory=$true)][string]$PeerHost,
+        [Parameter(Mandatory=$true)][int]$Port,
+        [Parameter(Mandatory=$true)][string]$Target,
+        [byte[]]$Body = (New-Object byte[] 0),
+        [string]$Token = '',
+        [string]$Sha256 = '',
+        [string]$MtimeUtc = '',
+        [int]$TimeoutSec = 60
+    )
+    $tcp = New-Object System.Net.Sockets.TcpClient
+    try {
+        $iar = $tcp.BeginConnect($PeerHost, $Port, $null, $null)
+        if (-not $iar.AsyncWaitHandle.WaitOne($TimeoutSec * 1000)) {
+            throw "connect timeout to ${PeerHost}:$Port"
+        }
+        $tcp.EndConnect($iar)
+        $st = $tcp.GetStream()
+        $st.ReadTimeout = $TimeoutSec * 1000
+        $st.WriteTimeout = $TimeoutSec * 1000
+        $extra = ''
+        if ($Token)    { $extra += "X-Gss-Token: $Token`r`n" }
+        if ($Sha256)   { $extra += "X-Gss-Sha256: $Sha256`r`n" }
+        if ($MtimeUtc) { $extra += "X-Gss-Mtime: $MtimeUtc`r`n" }
+        $req = "POST $Target HTTP/1.1`r`nHost: ${PeerHost}:$Port`r`nConnection: close`r`nContent-Length: $($Body.Length)`r`n$extra`r`n"
+        $rb = [System.Text.Encoding]::ASCII.GetBytes($req)
+        $st.Write($rb, 0, $rb.Length)
+        if ($Body.Length -gt 0) { $st.Write($Body, 0, $Body.Length) }
+        $ms = New-Object System.IO.MemoryStream
+        $buf = New-Object byte[] 65536
+        while ($true) {
+            $n = $st.Read($buf, 0, $buf.Length)
+            if ($n -le 0) { break }
+            $ms.Write($buf, 0, $n)
+        }
+        $all = $ms.ToArray()
+        $sep = -1
+        for ($i = 0; $i -le $all.Length - 4; $i++) {
+            if ($all[$i] -eq 13 -and $all[$i+1] -eq 10 -and $all[$i+2] -eq 13 -and $all[$i+3] -eq 10) { $sep = $i + 4; break }
+        }
+        if ($sep -lt 0) { throw 'malformed HTTP response (no header terminator)' }
+        $head = [System.Text.Encoding]::ASCII.GetString($all, 0, $sep - 4)
+        $body = New-Object byte[] ($all.Length - $sep)
+        [Array]::Copy($all, $sep, $body, 0, $body.Length)
+        $statusLine = ($head -split "`r`n")[0]
+        $sp = $statusLine.Split(' ')
+        $code = 0
+        if ($sp.Length -ge 2) { [void][int]::TryParse($sp[1], [ref]$code) }
+        return [PSCustomObject]@{ code = $code; body = $body }
+    } finally { $tcp.Close() }
+}
+
 # ---- split a URL (http://host:port) into host + port for the HTTP client ----
 function Split-GssEndpoint {
     param([Parameter(Mandatory=$true)][string]$Url)

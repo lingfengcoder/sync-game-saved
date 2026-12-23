@@ -517,13 +517,16 @@ class App:
         if len(self._log_buf) > 2000:
             del self._log_buf[:-2000]
         box = self.result_box
-        at_end = box.yview()[1] >= 0.99
+        # 2026-12-23 用户口径：日志倒序（最新在最上）。贴顶跟随，翻查旧行时不抢滚动。
+        at_top = box.yview()[0] <= 0.01
         box.configure(state='normal')
-        box.insert('end', line + '\n')
-        if at_end:
-            box.see('end')
+        box.insert('0.0', line + '\n')
+        if at_top:
+            box.see('1.0')
+        else:
+            box.yview('scroll', 1, 'units')
         box.configure(state='disabled')
-        self._log_window_push(line, at_end)
+        self._log_window_push(line, at_top)
 
     def result(self, text):
         self.log(text)
@@ -536,15 +539,17 @@ class App:
         h = max(4, min(80, self._sash_h0 + (self._sash_y - ev.y_root) // 18))
         self.result_box.configure(height=h)
 
-    def _log_window_push(self, line, at_end):
+    def _log_window_push(self, line, at_top):
         w = getattr(self, '_log_win', None)
         if w is None or not w.winfo_exists():
             return
         txt = self._log_win_txt
         txt.configure(state='normal')
-        txt.insert('end', line + '\n')
-        if at_end:
-            txt.see('end')
+        txt.insert('0.0', line + '\n')
+        if at_top:
+            txt.see('1.0')
+        else:
+            txt.yview('scroll', 1, 'units')
         txt.configure(state='disabled')
 
     def _open_log_window(self):
@@ -563,7 +568,7 @@ class App:
         bar.pack(side='bottom', fill='x')
         ttk.Button(bar, text='复制全部', command=self._log_copy).pack(side='left', padx=6, pady=4)
         ttk.Button(bar, text='最大化', command=lambda ww=w: ww.state('zoomed')).pack(side='left', padx=4)
-        ttk.Label(bar, text='上限 2000 行；新日志自动滚底，向上翻时不抢滚动').pack(side='left', padx=8)
+        ttk.Label(bar, text='上限 2000 行；最新在最上；新日志贴顶，翻查时不抢滚动').pack(side='left', padx=8)
         ttk.Button(bar, text='关闭', command=w.destroy).pack(side='right', padx=6, pady=4)
         txt = self._log_win_txt = tk.Text(w, wrap='char', state='disabled',
                                           bg=D_BG2, fg=D_FG, insertbackground=D_FG,
@@ -573,7 +578,7 @@ class App:
         sb.pack(side='right', fill='y')
         txt.pack(fill='both', expand=True, padx=(6, 0), pady=4)
         txt.configure(state='normal')
-        txt.insert('1.0', '\n'.join(self._log_buf))
+        txt.insert('1.0', '\n'.join(reversed(self._log_buf)))
         txt.configure(state='disabled')
         txt.see('end')
 
@@ -1290,7 +1295,7 @@ class App:
             return
         try:
             with open(logs[-1], encoding='utf-8', errors='replace') as f:
-                lines = f.readlines()[-60:]
+                lines = f.readlines()[-60:][::-1]  # 倒序：最新在前
             self.result(''.join(lines).strip() or '（日志为空）')
         except Exception as e:
             self.result('读取日志失败：%s' % e)

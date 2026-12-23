@@ -195,6 +195,31 @@ def port_open(host, port, timeout=2):
         return False
 
 
+def list_ipv4_addrs():
+    """本机全部可用 IPv4（排除环回/链路本地），返回 [(ip, 网卡别名)]。
+    2026-12-23 方案C：把可选同步地址全列出来给用户挑，避免自动绑定挑中
+    虚拟网卡（EasyTier）地址后对端无路由。"""
+    try:
+        out = subprocess.run(
+            ['powershell', '-NoProfile', '-Command',
+             "Get-NetIPAddress -AddressFamily IPv4 | Where-Object { "
+             "$_.IPAddress -notlike '127.*' -and $_.IPAddress -notlike '169.254.*' } | "
+             "ForEach-Object { $_.IPAddress + '|' + $_.InterfaceAlias }"],
+            capture_output=True, timeout=20)
+        txt = (out.stdout or b'').decode('mbcs', 'replace')
+    except Exception:
+        return []
+    rows = []
+    for line in txt.splitlines():
+        if '|' not in line:
+            continue
+        ip, alias = line.split('|', 1)
+        ip, alias = ip.strip(), alias.strip()
+        if ip and ip not in [r[0] for r in rows]:
+            rows.append((ip, alias))
+    return rows
+
+
 def agent_probe_addrs(bind_ip):
     """All plausible addresses a local Agent might listen on: explicit bindIp,
     loopback, and EVERY non-link-local IPv4 the hostname resolves to.
@@ -354,9 +379,20 @@ class App:
         ttk.Label(r1, text='端口：').pack(side='left', padx=(14, 0))
         self.port_var = tk.StringVar(value=str(self.cfg['agent'].get('httpPort') or DEFAULT_HTTP_PORT))
         ttk.Entry(r1, textvariable=self.port_var, width=7).pack(side='left', padx=4)
-        ttk.Label(r1, text='绑定IP(可空=自动)：').pack(side='left', padx=(10, 0))
+        ttk.Label(r1, text='同步地址：').pack(side='left', padx=(10, 0))
         self.bind_var = tk.StringVar(value=self.cfg['agent'].get('bindIp') or '')
-        ttk.Entry(r1, textvariable=self.bind_var, width=14).pack(side='left', padx=4)
+        self.bind_combo = ttk.Combobox(r1, textvariable=self.bind_var, width=20,
+                                       state='readonly')
+        self.bind_combo.pack(side='left', padx=4)
+        self.bind_note_var = tk.StringVar(value='')
+        ttk.Label(r1, textvariable=self.bind_note_var,
+                  foreground=D_FG_DIM).pack(side='left', padx=2)
+        ttk.Button(r1, text='刷新', width=5,
+                   command=self._refresh_bind_list).pack(side='left', padx=2)
+        self._bind_rows = []
+        self._refresh_bind_list()
+        self.bind_combo.bind('<<ComboboxSelected>>',
+                             lambda e: self._refresh_bind_note())
         # 按钮单独一行：r1 内容超过窗口宽度时尾部控件会被裁掉看不见（2026-12-23 用户反馈"停止 Agent"不可见）
         r2 = ttk.Frame(f2); r2.pack(fill='x', padx=6, pady=(0, 4))
         ttk.Button(r2, text='启动 Agent', command=self.start_agent).pack(side='left', padx=4)
@@ -609,6 +645,26 @@ class App:
             return int(self.port_var.get())
         except Exception:
             return DEFAULT_HTTP_PORT
+
+    def _refresh_bind_list(self):
+        """方案C：列出本机全部可用 IPv4 供用户选同步地址（2026-12-23）。"""
+        self._bind_rows = list_ipv4_addrs()
+        cur = (self.bind_var.get() or '').strip()
+        vals = [ip for ip, _ in self._bind_rows]
+        if cur and cur not in vals:
+            vals = [cur] + vals  # 旧配置网卡不在列时仍可见可选
+        self.bind_combo['values'] = vals
+        self._refresh_bind_note()
+
+    def _refresh_bind_note(self):
+        cur = (self.bind_var.get() or '').strip()
+        alias = next((a for ip, a in self._bind_rows if ip == cur), '')
+        if cur and alias:
+            self.bind_note_var.set(alias)
+        elif cur:
+            self.bind_note_var.set(cur + '（不在本机当前网卡列表）')
+        else:
+            self.bind_note_var.set('空=自动（首个RFC1918）')
 
     def _probe_agent(self, bind_ip, port):
         # Pure socket probing -- touches NO Tk variables, safe from worker threads.
@@ -1337,7 +1393,7 @@ def apply_dark_theme(root):
     style.map('TCombobox', fieldbackground=[('readonly', D_BG3)])
 
 
-BUILD_TAG = '2026-12-23 日志拖拽+大日志窗口版'
+BUILD_TAG = '2026-12-23 同步地址可选版(方案C)'
 
 
 def main():

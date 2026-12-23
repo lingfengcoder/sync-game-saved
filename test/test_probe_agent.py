@@ -79,6 +79,13 @@ def main():
         check('tail 含 FATAL 行', any('FATAL' in l for l in tail), tail)
         check('无目录 -> []', gui.agent_log_tail(os.path.join(td, 'nope')) == [])
 
+    print('[5] list_ipv4_addrs 列出本机全部可用 IPv4（方案C 选地址）')
+    rows = gui.list_ipv4_addrs()
+    check('非空且格式正确', bool(rows) and all(
+        '.' in ip and not ip.startswith(('127.', '169.254.')) and alias
+        for ip, alias in rows), rows)
+    check('无重复 ip', len({ip for ip, _ in rows}) == len(rows), rows)
+
     print()
     if FAILS:
         print('FAIL: %d 项未过: %s' % (len(FAILS), FAILS))

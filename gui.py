@@ -63,8 +63,8 @@ ENGINE_BUNDLE = [
 
 # ---------------------------------------------------------------- paths ------
 def appdata_dir():
-    # 数据根（config/state/backups/engine）：用户要求（2026-12-23）数据放 EXE 同目录（便携）。
-    # 优先级：环境变量 GSS_DATA_DIR -> 程序文件所在目录（frozen=EXE 目录，dev=源码目录）-> 不可写时 %APPDATA% 兜底。
+    # 数据根（config/state/backups/engine）：用户要求（2026-12-23）独立子目录 GameSaveP2PSyncData，放 EXE 同目录下。
+    # 优先级：环境变量 GSS_DATA_DIR -> EXE 同目录下的 GameSaveP2PSyncData 子目录 -> 不可写时 %APPDATA% 兜底。
     env = os.environ.get('GSS_DATA_DIR')
     if env:
         d = env
@@ -74,6 +74,7 @@ def appdata_dir():
         d = os.path.dirname(os.path.abspath(sys.executable))
     else:
         d = os.path.dirname(os.path.abspath(__file__))
+    d = os.path.join(d, 'GameSaveP2PSyncData')
     try:
         os.makedirs(d, exist_ok=True)
         return d

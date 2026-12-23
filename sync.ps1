@@ -30,9 +30,10 @@ param(
 $ErrorActionPreference = 'Stop'
 
 $scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
-# 数据根默认=脚本自身目录（产品路径由 GUI 显式传入 STATE_DIR/CONFIG_PATH，见 gui.py）。
-if (-not $StateDir)   { $StateDir   = Join-Path $scriptDir 'state' }
-if (-not $ConfigPath) { $ConfigPath = Join-Path $scriptDir 'config.json' }
+# 数据根默认=脚本自身目录下的 GameSaveP2PSyncData 子目录（产品路径由 GUI 显式传入，见 gui.py）。
+$dataRoot = Join-Path $scriptDir 'GameSaveP2PSyncData'
+if (-not $StateDir)   { $StateDir   = Join-Path $dataRoot 'state' }
+if (-not $ConfigPath) { $ConfigPath = Join-Path $dataRoot 'config.json' }
 
 . (Join-Path $scriptDir 'lib\Common.ps1')
 

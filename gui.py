@@ -616,6 +616,15 @@ class App:
         return None
 
     def stop_agent_full(self):
+        """入口包装：先写一行日志（证明点到了），再进主体；任何异常都落日志。"""
+        self.log('停止 Agent：收到点击（%s），开始查端口占用…' % BUILD_TAG)
+        try:
+            self._stop_agent_full_inner()
+        except Exception as e:
+            import traceback
+            self.log('停止 Agent 异常：%r\n%s' % (e, traceback.format_exc()[-600:]))
+
+    def _stop_agent_full_inner(self):
         """停止 Agent 按钮：先停本 GUI 启动的 Agent；端口仍被外部进程占用时
         （"外部/历史实例"孤儿场景）询问后结束该进程（2026-12-23 加）。
         每个分支都写日志，便于打包版无控制台时远程定位"点了没反应"。"""
@@ -1248,13 +1257,17 @@ def apply_dark_theme(root):
     style.map('TCombobox', fieldbackground=[('readonly', D_BG3)])
 
 
+BUILD_TAG = '2026-12-23 停止按钮加固版'
+
+
 def main():
     root = tk.Tk()
     try:
         apply_dark_theme(root)
     except Exception:
         pass
-    App(root)
+    app = App(root)
+    app.log('GUI 启动（%s）。日志面板若连这行都没有＝运行的不是本包。' % BUILD_TAG)
     root.mainloop()
 
 

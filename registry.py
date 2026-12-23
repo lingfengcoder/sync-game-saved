@@ -28,6 +28,23 @@ from urllib.parse import urlparse, parse_qs
 
 LOCK = threading.Lock()
 REG = {}            # deviceId -> {deviceId, deviceName, host, httpPort, lastSeenUtc}
+
+# 心跳 60s 一次；超过 STALE_SECONDS 没续约的记录视为僵尸清掉（2026-12-23 加：
+# 设备身份变化/旧 Agent 残留会留下永久僵尸记录，对端同步每轮报 deviceId mismatch）。
+STALE_SECONDS = 300
+
+
+def _prune_stale(reg):
+    import datetime
+    cutoff = datetime.datetime.utcnow() - datetime.timedelta(seconds=STALE_SECONDS)
+    for did in list(reg.keys()):
+        s = reg[did].get('lastSeenUtc', '')
+        try:
+            dt = datetime.datetime.strptime(s, '%Y-%m-%dT%H:%M:%SZ')
+        except ValueError:
+            continue  # 时间戳解析不了就保留，不误删
+        if dt < cutoff:
+            reg.pop(did, None)
 REG_PATH = None
 TOKEN = ''
 
@@ -82,6 +99,7 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(403, json.dumps({'ok': False, 'error': 'bad or missing token'}))
 
         with LOCK:
+            _prune_stale(REG)
             if path == '/register':
                 did = q.get('deviceId', '')
                 if not did:

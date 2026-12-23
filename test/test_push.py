@@ -173,6 +173,8 @@ def main():
               open(os.path.join(dirB, 'saves', 'c.sav'), 'rb').read() == body3,
               'e2e pushed c.sav landed in B')
         logf = os.path.join(sA, 'logs', 'sync-%s.log' % time.strftime('%Y%m%d'))
+        ltxt = open(logf, encoding='utf-8', errors='replace').read() if os.path.isfile(logf) else ''
+        check('elapsed=' in ltxt, 'round finished carries elapsed=')
         logtxt = open(logf, encoding='utf-8', errors='replace').read() if os.path.isfile(logf) else ''
         check('PUSHED' in logtxt, 'e2e log has PUSHED line')
         check('pushed=1' in logtxt, 'round-finished reports pushed=1')

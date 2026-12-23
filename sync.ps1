@@ -28,6 +28,7 @@ param(
     [string]$PeerOverrideFile = ''
 )
 $ErrorActionPreference = 'Stop'
+$roundStart = Get-Date
 
 $scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 # 数据根默认=脚本自身目录下的 GameSaveP2PSyncData 子目录（产品路径由 GUI 显式传入，见 gui.py）。
@@ -307,7 +308,7 @@ foreach ($a in $actions) {
         continue
     }
     $statKey = '{0}|{1}' -f $a.gameKey, $a.winner.deviceName
-    if (-not $stats.ContainsKey($statKey)) { $stats[$statKey] = @{ pulled = 0; backedUp = 0 } }
+    if (-not $stats.ContainsKey($statKey)) { $stats[$statKey] = @{ pulled = 0; backedUp = 0; pushed = 0 } }
 
     $desc = '{0} {1} :: {2} <- {3} ({4} bytes)' -f $a.reason, $a.gameKey, $a.rel, $a.winner.deviceName, $a.winner.size
     if ($DryRun) {
@@ -375,7 +376,7 @@ foreach ($k in $stats.Keys) {
     $parts = $k.Split('|')
     $summary.games += [PSCustomObject]@{
         peer = $parts[1]; key = $parts[0]
-        pulled = $stats[$k].pulled; backedUp = $stats[$k].backedUp
+        pulled = $stats[$k].pulled; backedUp = $stats[$k].backedUp; pushed = $stats[$k].pushed
     }
 }
 
@@ -426,6 +427,9 @@ foreach ($pa in $pushActions) {
         if ($presp.code -eq 200 -and $respSha -eq $pa.sha256) {
             $totalPushed++
             $peerResult[$pa.peer.deviceId].pushed++
+            $sKey = '{0}|{1}' -f $pa.gameKey, $pa.peer.deviceName
+            if (-not $stats.ContainsKey($sKey)) { $stats[$sKey] = @{ pulled = 0; backedUp = 0; pushed = 0 } }
+            $stats[$sKey].pushed++
             Write-GssLog -StateDir $StateDir -Message ("PUSHED " + $desc + " sha=" + $pa.sha256.Substring(0, 12))
         } else {
             Add-GssError -Summary $summary -LogDir $StateDir -Msg ("push failed {0} -> {1}: HTTP {2} (peer agent may predate /put)" -f $pa.rel, $pa.peer.deviceName, $presp.code)
@@ -480,6 +484,8 @@ if (-not $DryRun -and (Test-Path -LiteralPath $bakRoot)) {
 # ==========================================================================================
 $totalPulled = 0; $totalBackedUp = 0
 foreach ($k in $stats.Keys) { $totalPulled += $stats[$k].pulled; $totalBackedUp += $stats[$k].backedUp }
+$elapsedSec = (New-TimeSpan -Start $roundStart -End (Get-Date)).TotalSeconds
+$elapsedStr = if ($elapsedSec -lt 60) { ('{0:0.0}s' -f $elapsedSec) } else { ('{0}m{1:00}s' -f [int]($elapsedSec / 60), [int]($elapsedSec % 60)) }
 # 2026-12-23: per-peer OK/NOT-OK breakdown (user requirement: log must show which
 # peers synced ok and which did not, with the reason).
 $okCount = 0
@@ -493,10 +499,11 @@ foreach ($p in $peers) {
         Write-GssLog -StateDir $StateDir -Message ("PEER-RESULT {0} ({1}): NOT-OK {2}" -f $r.name, $id8, $r.reason) -Level 'WARN'
     }
 }
-Write-GssLog -StateDir $StateDir -Message ("round finished: peers={0} peersOk={1} actions={2} pulled={3} backedUp={4} pushed={5} errors={6} dryRun={7}" -f $peers.Count, $okCount, $actions.Count, $totalPulled, $totalBackedUp, $totalPushed, $summary.errors.Count, [bool]$DryRun)
+Write-GssLog -StateDir $StateDir -Message ("round finished: peers={0} peersOk={1} actions={2} pulled={3} backedUp={4} pushed={5} errors={6} dryRun={7} elapsed={8}" -f $peers.Count, $okCount, $actions.Count, $totalPulled, $totalBackedUp, $totalPushed, $summary.errors.Count, [bool]$DryRun, $elapsedStr)
 
 }
 finally {
+    $summary | Add-Member -NotePropertyName elapsed -NotePropertyValue ([double]([math]::Round($elapsedSec, 1))) -Force
     $summaryPath = Join-Path $StateDir $(if ($DryRun) { 'dryrun-last-result.json' } else { 'last-result.json' })
     try {
         [System.IO.File]::WriteAllText($summaryPath, ($summary | ConvertTo-Json -Depth 5), (New-Object System.Text.UTF8Encoding($false)))

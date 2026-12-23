@@ -1237,17 +1237,18 @@ class App:
                    '-ConfigPath', CONFIG_PATH]
             if dry:
                 cmd.append('-DryRun')
+            t0 = time.time()
             try:
                 r = subprocess.run(cmd, capture_output=True, timeout=900,
                                    creationflags=CREATE_NO_WINDOW)
                 tail = (r.stdout or b'').decode('utf-8', 'replace')[-400:]
-                self.root.after(0, lambda: self._sync_done(dry, r.returncode, tail))
+                self.root.after(0, lambda: self._sync_done(dry, r.returncode, tail, time.time() - t0))
             except Exception as e:
-                self.root.after(0, lambda: self._sync_done(dry, -1, str(e)))
+                self.root.after(0, lambda: self._sync_done(dry, -1, str(e), time.time() - t0))
 
         threading.Thread(target=work, daemon=True).start()
 
-    def _sync_done(self, dry, code, tail):
+    def _sync_done(self, dry, code, tail, elapsed=0.0):
         self.sync_running = False
         self.sync_btn.configure(state='normal')
         self.dry_btn.configure(state='normal')
@@ -1257,14 +1258,14 @@ class App:
             try:
                 with open(res_path, encoding='utf-8') as f:
                     s = json.load(f)
-                text.append('时间 %s · 模式 %s · 预演 %s · 设备 %s · 对端 %d 台' % (
+                text.append('时间 %s · 模式 %s · 预演 %s · 设备 %s · 对端 %d 台 · 耗时 %.1f s' % (
                     s.get('ts', '?')[:19].replace('T', ' '), s.get('mode', '?'),
                     '是' if s.get('dryRun') else '否', s.get('device', '?'),
-                    len(s.get('peersSeen') or [])))
+                    len(s.get('peersSeen') or []), float(s.get('elapsed') or elapsed)))
                 for g in s.get('games') or []:
-                    text.append('  [%s ← %s] 拉取 %s 个文件，备份 %s 个' % (
+                    text.append('  [%s ← %s] 拉取 %s 个文件，备份 %s 个，推送 %s 个' % (
                         g.get('key', '?'), g.get('peer', '?'),
-                        g.get('pulled', 0), g.get('backedUp', 0)))
+                        g.get('pulled', 0), g.get('backedUp', 0), g.get('pushed', 0)))
                 errs = s.get('errors') or []
                 if errs:
                     text.append('  错误 %d 条：' % len(errs))

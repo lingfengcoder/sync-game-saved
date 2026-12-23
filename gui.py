@@ -1,4 +1,4 @@
-#!/usr/bin/env python3
+﻿#!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
 gui.py - GameSaveP2PSync 设备端控制面板（tkinter，单文件 GUI）。
@@ -63,16 +63,24 @@ ENGINE_BUNDLE = [
 
 # ---------------------------------------------------------------- paths ------
 def appdata_dir():
-    # 数据根（config/state/backups）：用户要求（2026-12-23）数据与配置不放 C 盘。
-    # 优先级：环境变量 GSS_DATA_DIR -> D:\GameSaveP2PSyncData（存在 D: 盘时）-> %APPDATA% 兜底。
+    # 数据根（config/state/backups/engine）：用户要求（2026-12-23）数据放 EXE 同目录（便携）。
+    # 优先级：环境变量 GSS_DATA_DIR -> 程序文件所在目录（frozen=EXE 目录，dev=源码目录）-> 不可写时 %APPDATA% 兜底。
     env = os.environ.get('GSS_DATA_DIR')
     if env:
         d = env
-    elif os.path.exists('D:\\'):
-        d = 'D:\\GameSaveP2PSyncData'
+        os.makedirs(d, exist_ok=True)
+        return d
+    if getattr(sys, 'frozen', False):
+        d = os.path.dirname(os.path.abspath(sys.executable))
     else:
-        base = os.environ.get('APPDATA') or os.path.join(os.path.expanduser('~'), '.config')
-        d = os.path.join(base, APP_NAME)
+        d = os.path.dirname(os.path.abspath(__file__))
+    try:
+        os.makedirs(d, exist_ok=True)
+        return d
+    except OSError:
+        pass  # EXE 目录不可写（如 Program Files）时兜底 %APPDATA%
+    base = os.environ.get('APPDATA') or os.path.join(os.path.expanduser('~'), '.config')
+    d = os.path.join(base, APP_NAME)
     os.makedirs(d, exist_ok=True)
     return d
 

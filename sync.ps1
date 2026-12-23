@@ -30,14 +30,9 @@ param(
 $ErrorActionPreference = 'Stop'
 
 $scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
-# 数据根默认与 gui.py 一致（2026-12-23）：env GSS_DATA_DIR -> D:\GameSaveP2PSyncData -> %APPDATA% 兜底。
-if (-not $StateDir -or -not $ConfigPath) {
-    $gssData = $env:GSS_DATA_DIR
-    if (-not $gssData -and (Test-Path 'D:\')) { $gssData = 'D:\GameSaveP2PSyncData' }
-    if (-not $gssData) { $gssData = Join-Path $env:APPDATA 'GameSaveP2PSync' }
-    if (-not $StateDir)   { $StateDir   = Join-Path $gssData 'state' }
-    if (-not $ConfigPath) { $ConfigPath = Join-Path $gssData 'config.json' }
-}
+# 数据根默认=脚本自身目录（产品路径由 GUI 显式传入 STATE_DIR/CONFIG_PATH，见 gui.py）。
+if (-not $StateDir)   { $StateDir   = Join-Path $scriptDir 'state' }
+if (-not $ConfigPath) { $ConfigPath = Join-Path $scriptDir 'config.json' }
 
 . (Join-Path $scriptDir 'lib\Common.ps1')
 

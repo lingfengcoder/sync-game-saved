@@ -1312,6 +1312,39 @@ class App:
 
         threading.Thread(target=work, daemon=True).start()
 
+    def cleanup_orphan_sync(self):
+        """2026-12-23：清理旧 GUI 实例遗留的 sync.ps1 子进程（孤儿进程写 stdout 阻塞，
+        会让面板长期停在"同步中"）。只杀早于本实例启动的 sync.ps1 进程。"""
+        try:
+            ps = ("Get-CimInstance Win32_Process -Filter \"Name='powershell.exe'\" | "
+                  "Where-Object { $_.CommandLine -like '*sync.ps1*' } | "
+                  "Select-Object ProcessId,CreationDate | ConvertTo-Json -Compress")
+            r = subprocess.run(['powershell.exe', '-NoProfile', '-Command', ps],
+                               capture_output=True, timeout=30, creationflags=CREATE_NO_WINDOW)
+            rows = json.loads((r.stdout or b'').decode('utf-8', 'replace') or 'null')
+            if not rows:
+                return
+            if isinstance(rows, dict):
+                rows = [rows]
+            own = subprocess.run(['powershell.exe', '-NoProfile', '-Command',
+                                  '(Get-Process -Id %d).StartTime.ToString("o")' % os.getpid()],
+                                 capture_output=True, timeout=30, creationflags=CREATE_NO_WINDOW)
+            own_s = (own.stdout or b'').decode().strip()[:19]
+            if not own_s:
+                return
+            own_i = int(own_s.replace('-', '').replace('T', '').replace(':', '')[:14])
+            killed = []
+            for row in rows:
+                cd = str(row.get('CreationDate', ''))[:14]
+                if cd.isdigit() and int(cd) < own_i:
+                    subprocess.run(['taskkill', '/PID', str(row['ProcessId']), '/F'],
+                                   capture_output=True, timeout=30, creationflags=CREATE_NO_WINDOW)
+                    killed.append(row['ProcessId'])
+            if killed:
+                self.log('清理旧实例遗留的同步子进程 %d 个：%s' % (len(killed), killed))
+        except Exception:
+            pass
+
     def _sync_done(self, dry, code, tail, elapsed=0.0):
         self.sync_running = False
         self.sync_btn.configure(state='normal')
@@ -1496,6 +1529,7 @@ def main():
     app = App(root)
     app.log('GUI 启动（%s）。日志面板若连这行都没有＝运行的不是本包。' % BUILD_TAG)
     import threading as _th
+    app.cleanup_orphan_sync()
     _tail = _th.Thread(target=app._tail_log_loop, daemon=True)
     _tail.start()
     root.mainloop()

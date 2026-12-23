@@ -1312,36 +1312,48 @@ class App:
 
         threading.Thread(target=work, daemon=True).start()
 
-    def cleanup_orphan_sync(self):
-        """2026-12-23：清理旧 GUI 实例遗留的 sync.ps1 子进程（孤儿进程写 stdout 阻塞，
-        会让面板长期停在"同步中"）。只杀早于本实例启动的 sync.ps1 进程。"""
+    def kill_sync_procs(self, why):
+        """结束全部 sync.ps1 powershell 子进程（含旧实例遗留孤儿）。
+        2026-12-23 用户口径：关 GUI 与启动 GUI 各扫一波，不留残留。"""
         try:
             ps = ("Get-CimInstance Win32_Process -Filter \"Name='powershell.exe'\" | "
                   "Where-Object { $_.CommandLine -like '*sync.ps1*' } | "
-                  "Select-Object ProcessId,CreationDate | ConvertTo-Json -Compress")
+                  "Select-Object ProcessId | ConvertTo-Json -Compress")
             r = subprocess.run(['powershell.exe', '-NoProfile', '-Command', ps],
                                capture_output=True, timeout=30, creationflags=CREATE_NO_WINDOW)
             rows = json.loads((r.stdout or b'').decode('utf-8', 'replace') or 'null')
             if not rows:
-                return
+                return []
             if isinstance(rows, dict):
                 rows = [rows]
-            own = subprocess.run(['powershell.exe', '-NoProfile', '-Command',
-                                  '(Get-Process -Id %d).StartTime.ToString("o")' % os.getpid()],
-                                 capture_output=True, timeout=30, creationflags=CREATE_NO_WINDOW)
-            own_s = (own.stdout or b'').decode().strip()[:19]
-            if not own_s:
-                return
-            own_i = int(own_s.replace('-', '').replace('T', '').replace(':', '')[:14])
             killed = []
             for row in rows:
-                cd = str(row.get('CreationDate', ''))[:14]
-                if cd.isdigit() and int(cd) < own_i:
-                    subprocess.run(['taskkill', '/PID', str(row['ProcessId']), '/F'],
-                                   capture_output=True, timeout=30, creationflags=CREATE_NO_WINDOW)
-                    killed.append(row['ProcessId'])
+                pid = row.get('ProcessId')
+                if not pid:
+                    continue
+                try:
+                    subprocess.run(['taskkill', '/PID', str(pid), '/F'],
+                                   capture_output=True, timeout=10, creationflags=CREATE_NO_WINDOW)
+                    killed.append(pid)
+                except Exception:
+                    pass
             if killed:
-                self.log('清理旧实例遗留的同步子进程 %d 个：%s' % (len(killed), killed))
+                self.log('%s：结束 sync.ps1 子进程 %d 个：%s' % (why, len(killed), killed))
+            return killed
+        except Exception:
+            return []
+
+    def cleanup_orphan_sync(self):
+        """2026-12-23 启动扫波（用户口径）：先结束全部 sync.ps1 子进程（含旧实例遗留），
+        再结束占用端口的残留 Agent，之后 autoStart 逻辑拉起新 Agent。"""
+        self.kill_sync_procs('启动扫波')
+        try:
+            port = self.agent_port()
+            pid = self.port_owner_pid(port) or self._port_owner_pid_ps(port)
+            if pid and pid != os.getpid():
+                subprocess.run(['taskkill', '/PID', str(pid), '/F'],
+                               capture_output=True, timeout=10, creationflags=CREATE_NO_WINDOW)
+                self.log('启动扫波：已结束端口 %d 残留 Agent PID %d' % (port, pid))
         except Exception:
             pass
 
@@ -1457,15 +1469,26 @@ class App:
 
     # ------------------------------------------------------------- close -----
     def on_close(self):
-        if self.agent_proc and self.agent_proc.poll() is None:
-            if messagebox.askyesno(
-                    '退出', 'Agent 正在后台运行。\n选“是”：Agent 继续后台常驻（同步仍可进行）；\n选“否”：停止 Agent 后退出。'):
-                self.root.destroy()
-            else:
-                self.stop_agent(quiet=True)
-                self.root.after(300, self.root.destroy)
-        else:
-            self.root.destroy()
+        # 2026-12-23 用户口径：关 GUI 自动关 Agent 和 sync.ps1，不留残留、不弹确认。
+        self.kill_sync_procs('退出')
+        p = self.agent_proc
+        self.agent_proc = None
+        if p and p.poll() is None:
+            try:
+                p.terminate()
+                self.log('退出：已停止本 GUI 启动的 Agent')
+            except Exception as e:
+                self.log('退出：停止本 GUI Agent 失败：%r' % (e,))
+        port = self.agent_port()
+        pid = self.port_owner_pid(port) or self._port_owner_pid_ps(port)
+        if pid:
+            try:
+                r = subprocess.run(['taskkill', '/PID', str(pid), '/F'],
+                                   capture_output=True, text=True, timeout=10)
+                self.log('退出：已结束端口 %d 占用进程 PID %d（rc=%s）' % (port, pid, r.returncode))
+            except Exception as e:
+                self.log('退出：结束端口占用进程异常：%r' % (e,))
+        self.root.destroy()
 
 
 def apply_dark_theme(root):

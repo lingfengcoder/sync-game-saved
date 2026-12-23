@@ -28,6 +28,7 @@ import shutil
 import socket
 import subprocess
 import sys
+import time
 import threading
 import urllib.error
 import urllib.request
@@ -1306,13 +1307,19 @@ class App:
             if dry:
                 cmd.append('-DryRun')
             t0 = time.time()
+            res_path = os.path.join(STATE_DIR, 'dryrun-last-result.json' if dry else 'last-result.json')
+            res_mtime0 = os.path.getmtime(res_path) if os.path.isfile(res_path) else None
             try:
                 r = subprocess.run(cmd, capture_output=True, timeout=900,
                                    creationflags=CREATE_NO_WINDOW)
                 tail = (r.stdout or b'').decode('utf-8', 'replace')[-400:]
-                self.root.after(0, lambda: self._sync_done(dry, r.returncode, tail, time.time() - t0))
+                el = time.time() - t0
+                self.root.after(0, lambda: self._sync_done(dry, r.returncode, tail, el, res_mtime0))
             except Exception as e:
-                self.root.after(0, lambda: self._sync_done(dry, -1, str(e), time.time() - t0))
+                # 2026-12-23：e 在 except 块结束即被清除，闭包引用会 NameError；先落字符串。
+                msg = str(e)
+                el = time.time() - t0
+                self.root.after(0, lambda: self._sync_done(dry, -1, msg, el, res_mtime0))
 
         threading.Thread(target=work, daemon=True).start()
 
@@ -1320,9 +1327,10 @@ class App:
         """结束全部 sync.ps1 powershell 子进程（含旧实例遗留孤儿）。
         2026-12-23 用户口径：关 GUI 与启动 GUI 各扫一波，不留残留。"""
         try:
+            sp = os.path.normpath(self.sync_ps1).replace("'", "")
             ps = ("Get-CimInstance Win32_Process -Filter \"Name='powershell.exe'\" | "
-                  "Where-Object { $_.CommandLine -like '*sync.ps1*' } | "
-                  "Select-Object ProcessId | ConvertTo-Json -Compress")
+                  "Where-Object { $_.CommandLine -like ('*' + '%s' + '*') } | "
+                  "Select-Object ProcessId | ConvertTo-Json -Compress" % sp)
             r = subprocess.run(['powershell.exe', '-NoProfile', '-Command', ps],
                                capture_output=True, timeout=30, creationflags=CREATE_NO_WINDOW)
             rows = json.loads((r.stdout or b'').decode('utf-8', 'replace') or 'null')
@@ -1347,27 +1355,51 @@ class App:
         except Exception:
             return []
 
+    def _other_gui_pids(self):
+        """除本进程外其他 GameSaveP2PSync.exe 实例的 PID（多开保护用）。"""
+        try:
+            ps = ("Get-CimInstance Win32_Process -Filter \"Name='GameSaveP2PSync.exe'\" | "
+                  "Select-Object ProcessId | ConvertTo-Json -Compress")
+            r = subprocess.run(['powershell.exe', '-NoProfile', '-Command', ps],
+                               capture_output=True, timeout=30, creationflags=CREATE_NO_WINDOW)
+            rows = json.loads((r.stdout or b'').decode('utf-8', 'replace') or 'null')
+            if not rows:
+                return []
+            if isinstance(rows, dict):
+                rows = [rows]
+            return [row['ProcessId'] for row in rows
+                    if row.get('ProcessId') and row['ProcessId'] != os.getpid()]
+        except Exception:
+            return []
+
     def cleanup_orphan_sync(self):
         """2026-12-23 启动扫波（用户口径）：先结束全部 sync.ps1 子进程（含旧实例遗留），
         再结束占用端口的残留 Agent，之后 autoStart 逻辑拉起新 Agent。"""
         self.kill_sync_procs('启动扫波')
         try:
+            others = self._other_gui_pids()
             port = self.agent_port()
             pid = self.port_owner_pid(port) or self._port_owner_pid_ps(port)
             if pid and pid != os.getpid():
-                subprocess.run(['taskkill', '/PID', str(pid), '/F'],
-                               capture_output=True, timeout=10, creationflags=CREATE_NO_WINDOW)
-                self.log('启动扫波：已结束端口 %d 残留 Agent PID %d' % (port, pid))
+                if others:
+                    self.log('启动扫波：端口 %d 由另一 GUI 实例（PID %s）的 Agent 占用，保留不动' % (port, others))
+                else:
+                    subprocess.run(['taskkill', '/PID', str(pid), '/F'],
+                                   capture_output=True, timeout=10, creationflags=CREATE_NO_WINDOW)
+                    self.log('启动扫波：已结束端口 %d 残留 Agent PID %d' % (port, pid))
         except Exception:
             pass
 
-    def _sync_done(self, dry, code, tail, elapsed=0.0):
+    def _sync_done(self, dry, code, tail, elapsed=0.0, res_mtime0=None):
         self.sync_running = False
         self.sync_btn.configure(state='normal')
         self.dry_btn.configure(state='normal')
         text = []
-        res_path = os.path.join(STATE_DIR, 'last-result.json')
-        if os.path.isfile(res_path):
+        res_path = os.path.join(STATE_DIR, 'dryrun-last-result.json' if dry else 'last-result.json')
+        # 2026-12-23：只认本轮写出的结果；锁忙早退/崩溃时旧文件不得冒充本轮（曾误报 pushed=69）。
+        fresh = (os.path.isfile(res_path)
+                 and (res_mtime0 is None or os.path.getmtime(res_path) != res_mtime0))
+        if code == 0 and fresh:
             try:
                 with open(res_path, encoding='utf-8') as f:
                     s = json.load(f)
@@ -1388,8 +1420,10 @@ class App:
                     text.append('  无错误')
             except Exception as e:
                 text.append('last-result.json 解析失败：%s' % e)
+        elif code == 0:
+            text.append('（本轮未写出结果文件，可能提前退出：锁被占用或脚本早退）')
         else:
-            text.append('（未找到 last-result.json）')
+            text.append('（本轮失败，无结果文件；退出码 %s）' % code)
         if code != 0:
             text.append('sync.ps1 退出码 %s，输出尾部：\n%s' % (code, tail))
         self.result('\n'.join(text))
@@ -1436,14 +1470,14 @@ class App:
                     peers = []
                 for p in peers:
                     host = p.get('host', '')
-                    port = p.get('httpPort', 0)
+                    pport = p.get('httpPort', 0)
                     online = False
-                    if host and port:
-                        c, _b = http_get('http://%s:%s/ping' % (host, port), timeout=2)
+                    if host and pport:
+                        c, _b = http_get('http://%s:%s/ping' % (host, pport), timeout=2)
                         online = (c == 200)
                     rows.append((
                         p.get('deviceName') or p.get('deviceId', '?'),
-                        '%s:%s' % (host, port) if host else '-',
+                        '%s:%s' % (host, pport) if host else '-',
                         '在线' if online else '离线',
                         ago_text(p.get('lastSeenUtc', '')),
                         'online' if online else 'offline',
@@ -1485,7 +1519,10 @@ class App:
                 self.log('退出：停止本 GUI Agent 失败：%r' % (e,))
         port = self.agent_port()
         pid = self.port_owner_pid(port) or self._port_owner_pid_ps(port)
-        if pid:
+        others = self._other_gui_pids()
+        if pid and others:
+            self.log('退出：端口 %d 由另一 GUI 实例（PID %s）的 Agent 占用，保留不动' % (port, others))
+        elif pid:
             try:
                 r = subprocess.run(['taskkill', '/PID', str(pid), '/F'],
                                    capture_output=True, text=True, timeout=10)

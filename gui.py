@@ -710,20 +710,28 @@ class App:
             }))
 
         btn_detect = ttk.Button(frm, text='自动识别',
-                                command=lambda: self._auto_detect(vars_, vpath, top, btn_detect))
+                                command=lambda: self._auto_detect(vars_, vpath, top, btn_detect, vtextra))
         btn_detect.grid(row=7, column=0, sticky='w', pady=8)
         ttk.Button(frm, text='确定', command=ok).grid(row=7, column=1, sticky='e', pady=8)
         frm.columnconfigure(1, weight=1)
 
-    def _auto_detect(self, vars_, vpath, top, btn):
+    def _auto_detect(self, vars_, vpath, top, btn, vtextra=None):
         """存档目录/元数据自动识别：worker 线程扫描，结果经 after() 回主线程。"""
+        # 实时读取扫描根文本框：用户可能刚输入还没点「确定」，此时 self.cfg 里
+        # 还是对话框打开时的旧值（2026-12-22 实机 bug：填了扫描根但自动识别没生效）。
+        # 读 widget 必须在主线程（Tk 非线程安全），故在起 worker 前读。
+        extra = []
+        if vtextra is not None:
+            extra = [ln.strip() for ln in vtextra.get('1.0', 'end').splitlines() if ln.strip()]
+            if extra != (self.cfg.get('scanRoots') or []):
+                self.cfg['scanRoots'] = extra
         btn.configure(state='disabled', text='识别中…')
         self.log('开始自动识别存档目录（扫描 Ludusavi 目录、附加扫描根与常见存档点，通常几秒）…')
 
         def worker():
             try:
                 cands, partial = savedetect.detect(
-                    roots=self.cfg.get('scanRoots') or None,
+                    roots=extra or None,
                     manifest_cache_path=self._manifest_cache_paths()[0])
                 err = None
             except Exception as e:

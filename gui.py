@@ -432,7 +432,7 @@ class App:
         f5.pack(side='bottom', fill='x', before=f4, **pad)
         # 拖拽条：上下拖改日志面板行数，双击复位 8 行（2026-12-23 用户要"能放大缩小"）。
         self._sash_y = None
-        sash = tk.Frame(self.root, height=5, bg=D_BG3, cursor='sb_v_resize', takefocus=0)
+        sash = tk.Frame(self.root, height=5, bg=D_BG3, cursor='size', takefocus=0)
         sash.pack(side='bottom', fill='x', before=f5)
         sash.bind('<Button-1>', lambda e: setattr(self, '_sash_y', None))
         sash.bind('<B1-Motion>', self._sash_drag)
